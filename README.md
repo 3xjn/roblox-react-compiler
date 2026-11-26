@@ -137,14 +137,14 @@ remain gaps. Shared platform capabilities still need an implementation; the
 graph does not create one from an import name. It deliberately does not infer
 tree-shaking purity or discard module effects.
 
-The [project contract](../../tests/component-helpers/README.md) links the unchanged
+The project contract links the unchanged
 Coss Button and Spinner source through a local barrel and state module, then
 builds and runs both language consumers. It adds no component state machine.
 The Toast Root remains unbuilt, so its pending dismissal-order regression is
 still open. A complete one-command Coss build and gallery migration remain work
 to do.
 
-An optional [static SVG asset compiler](../../docs/static-svg-assets.md)
+An optional static SVG asset compiler
 delegates literal SVG documents to a supplied existing tool. Root CSS props
 remain on the logical SVG host, and `svgAssets` records the source/key/location.
 Dynamic geometry and descendant CSS need a document renderer and fail explicitly
@@ -257,7 +257,7 @@ still fails unless its existing `pureCalls` contract allows discarding it.
 The consumer must create one dependency context for a desired singleton lifetime.
 This is not automatic porting of the injected factory's browser implementation.
 
-The [helper integration contract](../../tests/component-helpers/README.md)
+The helper integration contract
 compiles an unchanged Coss Toast helper through both languages. Full Toast
 rendering, provider integration, portals and motion remain unfinished. The data
 compiler separately supports [bounded data null](#source-null) and runs the
@@ -294,7 +294,7 @@ inside astral characters, empty searches, fractional positions and NaN/infinity.
 It creates no native objects, listeners or recurring work. Source checking keeps
 null and undefined in unions; nullable receivers need narrowing. Custom object
 methods keep their original meaning. `sourceFeatures.stringMethods` counts
-lowered calls. [Source contracts](../../tests/source-strings/README.md) build the
+lowered calls. Source contracts build the
 unchanged Coss direction helper and compare the provider with JavaScript.
 Boxed strings, arbitrary coercion, lone surrogates, optional method calls and
 other JavaScript string operations remain outside this boundary. This is not a
@@ -372,7 +372,7 @@ pinned React 19.2.0 unitless-number data (MIT, `LICENSE.react`). Forwarded style
 must already be packets. Runtime strings, uncertain computed keys, opaque value types,
 arbitrary props spreads containing styles and client CSS parsing remain
 unfinished. See the
-[normalization, composition and native scope](../../docs/inline-styles.md#react-style-objects).
+normalization, composition and native scope.
 
 ## Runtime boundary
 
@@ -416,7 +416,7 @@ icons, CSS animations or browser behavior are available.
 The shared HTML adapter protects nested collections at intrinsic/fragment
 boundaries using virtual React fragments; component props remain unchanged.
 
-See the [Coss source example](../../examples/compiled-coss/README.md) for the
+See the Coss source example for the
 current end-to-end path and its verification scope. Its source build uses the
 official Tailwind scanner plus normalized CVA class lists to generate a matching
 stylesheet and class merger, independently of the legacy demo's variant tables.
@@ -449,7 +449,7 @@ Explicit `globals` bind names such as `setInterval` or a restricted `Math` objec
 through that factory too. Only referenced names are emitted and reported in
 `result.globals`; local declarations keep their scope. Providers own timing,
 numeric semantics and cleanup. This does not enable the browser globals.
-See [platform value providers](../../docs/platform-values.md) for types,
+See platform value providers for types,
 member restrictions and the source-built Progress particle's native evidence.
 
 ## Data modules
@@ -540,7 +540,7 @@ Private classes may remain inside a context, but lifting their instance types
 outside requires a public constructor export. Data `null` requires the explicit
 `nulls` binding below; it is rejected without that opt-in. JSX belongs to the component compiler. This
 does not supply DOM APIs, React state, timers, portals or a Toast renderer.
-The [source data contract](../../tests/data-modules/README.md) builds the
+The source data contract builds the
 unchanged Base UI manager and generic Store, plus class/import/type contracts,
 through Luau and roblox-ts. The Store's imperative API is qualified for the
 plain-record inputs described there; its React hook is not supplied.
@@ -594,7 +594,7 @@ The original Base UI ReactStore now compiles and has native React tests for its
 sync effects, cleanup, controlled values, setters and imperative observers.
 The original `useStore`, fast-hook registry and ref initializer also compile and
 run with the existing native external-store shim. The original stable callback
-also runs with React 17's fallback; rendered Toast remains unfinished. See the [native contracts](../../tests/data-modules/README.md#original-subscription-hooks)
+also runs with React 17's fallback; rendered Toast remains unfinished. See the native contracts
 for the tested lifecycle and version boundaries.
 
 ### Source null
