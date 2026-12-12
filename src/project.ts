@@ -509,10 +509,14 @@ export function compileProject(input: ProjectOptions): ProjectResult {
       for (const statement of source.statements) {
         if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
         const clause = statement.importClause;
-        if (!clause?.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
+        if (!clause?.namedBindings || clause.isTypeOnly || !ts.isNamedImports(clause.namedBindings)) continue;
+        // A type-only module has no linked runtime contract. Keep its types
+        // on the normal structural projection path (including utility types).
+        if (!clause.namedBindings.elements.some(item => runtimeImports.has(item.name.text))
+            && !(clause.name && runtimeImports.has(clause.name.text))) continue;
         const module = statement.moduleSpecifier.text;
         for (const item of clause.namedBindings.elements) {
-          if (!clause.isTypeOnly && !item.isTypeOnly) continue;
+          if (!item.isTypeOnly) continue;
           const name = (item.propertyName ?? item.name).text;
           if (platformType(module, name)) continue;
           const file = executableResolver!.resolve(module, source.fileName)?.declarationFile;
