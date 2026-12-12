@@ -19,3 +19,19 @@ test('a JS barrel keeps a value whose declaration only exposes a namespace', t =
   assert.ok(result.files);
   assert.equal(result.modules.length, 3);
 });
+
+test('snapshot exports allow module initialization but reject deferred mutations', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'js-snapshot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entryFile = join(dir, 'enum.mjs');
+  const compile = code => {
+    writeFileSync(entryFile, code);
+    return compileProject({ entryFile, exports: ['Mode'], platform: 'roblox' });
+  };
+  const result = compile('export var Mode; (function (m) { m.Open = "open"; })(Mode || (Mode = {}));');
+  assert.deepEqual(result.diagnostics, []);
+  assert.ok(result.files);
+  const deferred = compile('export let Mode = 0; export function change() { Mode = 1; }');
+  assert.ok(deferred.diagnostics.some(d => d.code === 'graph-live-binding'));
+  assert.equal(deferred.files, undefined);
+});

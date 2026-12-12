@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import {moduleBindingStability} from './module-stability.ts';
 import type {Diagnostic,GlobalBinding,ValueTypeBinding} from './index.ts';
 import type {DataImportBinding} from './data-module.ts';
 import {scalarString} from './string-methods.ts';
@@ -700,27 +701,14 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const target=item.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(item):item;
     if(target.declarations?.some(declaration=>declaration.getSourceFile()===source))publicBindings.add(target);
   }
-  const written=(node:ts.Node):void=>{
-    if(ts.isIdentifier(node)){
-      const symbol=symbolAt(node);
-      const classDeclaration=symbol?.declarations?.find(ts.isClassDeclaration);
-      let innerClassName=false;
-      if(classDeclaration)for(let owner:ts.Node|undefined=node.parent;owner;owner=owner.parent)if(owner===classDeclaration){innerClassName=true;break;}
-      if(symbol&&publicBindings.has(symbol)&&!innerClassName)report(node,'A mutated exported binding requires a live module namespace; this factory exposes a snapshot.','javascript-live-binding');
-    }else if(ts.isParenthesizedExpression(node)||ts.isAsExpression(node)||ts.isNonNullExpression(node)||ts.isSpreadElement(node))written(node.expression);
-    else if(ts.isArrayLiteralExpression(node))node.elements.forEach(written);
-    else if(ts.isObjectLiteralExpression(node))for(const item of node.properties){
-      if(ts.isPropertyAssignment(item))written(item.initializer);
-      else if(ts.isShorthandPropertyAssignment(item))written(item.name);
-      else if(ts.isSpreadAssignment(item))written(item.expression);
-    }
-  };
-  const writes=(node:ts.Node):void=>{
-    if(ts.isBinaryExpression(node)&&node.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)written(node.left);
-    else if((ts.isPrefixUnaryExpression(node)||ts.isPostfixUnaryExpression(node))&&(node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken))written(node.operand);
-    else if((ts.isForInStatement(node)||ts.isForOfStatement(node))&&!ts.isVariableDeclarationList(node.initializer))written(node.initializer);
-    ts.forEachChild(node,writes);
-  };writes(source);
+  // The factory snapshots exports after direct module evaluation, just as
+  // the graph linker does. Only deferred writes need a live reference.
+  for (const {identifier, symbol, deferred} of moduleBindingStability(source, checker).writes) {
+    if (!deferred || !publicBindings.has(symbol)) continue;
+    const declaration = symbol.declarations?.find(ts.isClassDeclaration);
+    if (declaration && ts.findAncestor(identifier, owner => owner === declaration)) continue;
+    report(identifier, 'A mutated exported binding requires a live module namespace; this factory exposes a snapshot.', 'javascript-live-binding');
+  }
   for(const item of moduleSymbol?checker.getExportsOfModule(moduleSymbol):[]){
     if(item.declarations?.some(declaration=>ts.isExportSpecifier(declaration)
       &&(declaration.isTypeOnly||declaration.parent.parent.isTypeOnly)))continue;

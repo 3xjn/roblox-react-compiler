@@ -53,7 +53,10 @@ const types:readonly DataTypeBinding[]=[
   {name:'URL',target:value('SourceURL','Value')},
   {name:'Date',target:value('SourceDate','Value')},
   ...['DOMRect','DOMRectReadOnly','DOMRectInit'].map(name=>({name,target:value('SourceDOMRect',name)})),
-  ...['Node','Element','HTMLElement','ShadowRoot','Text','HTMLTextAreaElement','HTMLFormElement','HTMLBRElement'].map(name=>({name,target:value('DomClasses',`${name}Value`)})),
+  // Source Element annotations describe a DOM proxy. The instanceof guard
+  // separately admits raw GuiObjects, which retain only their native API.
+  {name:'Element',target:value('Html','DomElementProxy')},
+  ...['Node','HTMLElement','ShadowRoot','Text','HTMLTextAreaElement','HTMLFormElement','HTMLBRElement'].map(name=>({name,target:value('DomClasses',`${name}Value`)})),
   ...['HTMLDivElement','HTMLButtonElement','HTMLInputElement','HTMLSpanElement','HTMLAnchorElement','HTMLUListElement','HTMLLIElement','HTMLHeadingElement','HTMLParagraphElement'].map(name=>({name,target:value('DomClasses','HTMLElementValue')})),
   ...['Event','UIEvent','MouseEvent','PointerEvent','TouchEvent','KeyboardEvent','FocusEvent','InputEvent','ClipboardEvent','WheelEvent'].map(name=>({name,target:value('BrowserHost',name==='Event'?'Event':'BrowserEvent')})),
   {name:'EventTarget',target:value('BrowserHost','EventTarget')},

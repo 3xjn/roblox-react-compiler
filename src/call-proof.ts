@@ -16,7 +16,7 @@ export function lowerReferenceCall(target: InvocationTarget, node: ts.CallExpres
   packet: ts.Expression, explicitCount?: number, readTarget?: ReadInvocationTarget): ts.Expression {
   const f = ts.factory;
   const owner = f.createUniqueName('__callReceiver');
-  const read = target.receiver ? readTarget?.(owner, target.callee, expression) ?? (target.mode==='method'
+  const read = target.receiver ? readTarget?.(owner, target.callee, expression) ?? (target.mode!=='free'
     ?f.createCallExpression(f.createPropertyAccessExpression(helper,'readMethod'),undefined,[owner,
       target.property!==undefined?f.createStringLiteral(target.property):expression(target.index!)])
     : target.property !== undefined ? f.createPropertyAccessExpression(owner, target.property)
