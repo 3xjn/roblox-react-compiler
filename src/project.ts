@@ -503,6 +503,24 @@ export function compileProject(input: ProjectOptions): ProjectResult {
       node.imports.set(local, item);
       return item;
     }
+    // Source components can import callback parameter types alongside a JS
+    // implementation. Project those from the package declaration bundle.
+    if (node.kind === 'component' && node.frontendOrigin === 'typescript') {
+      for (const statement of source.statements) {
+        if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+        const clause = statement.importClause;
+        if (!clause?.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
+        const module = statement.moduleSpecifier.text;
+        for (const item of clause.namedBindings.elements) {
+          if (!clause.isTypeOnly && !item.isTypeOnly) continue;
+          const name = (item.propertyName ?? item.name).text;
+          if (platformType(module, name)) continue;
+          const file = executableResolver!.resolve(module, source.fileName)?.declarationFile;
+          if (!file) continue;
+          node.typeBindings.push({module, name, target: {module: `../declarations/${declarationBundle.add(file)}`, name}});
+        }
+      }
+    }
     // Published signatures can introduce real type-only imports while the JS
     // body remains unchanged. Bundle those declarations as types, not runtime
     // modules or handwritten package bindings.

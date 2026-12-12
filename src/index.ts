@@ -1598,6 +1598,26 @@ export function compileComponent(text: string, options: CompileOptions): Compile
     }
     return undefined;
   }
+  // Mapped keys (including enum members) can have no property declaration.
+  // Materialize finite scalar records from the instantiated checker symbols.
+  function mappedScalarProps(type: ts.Type): ts.TypeNode | undefined {
+    const record = checker.getNonNullableType(type);
+    if (!(record.flags & ts.TypeFlags.Object) || !((record as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped)
+        || checker.getIndexInfosOfType(record).length) return undefined;
+    const members: ts.PropertySignature[] = [];
+    for (const field of checker.getPropertiesOfType(record)) {
+      const value = scalarType(checker.getTypeOfSymbol(field));
+      if (!value || field.name.startsWith('__@')) return undefined;
+      members.push(factory.createPropertySignature(undefined, factory.createStringLiteral(field.name),
+        field.flags & ts.SymbolFlags.Optional ? factory.createToken(ts.SyntaxKind.QuestionToken) : undefined, value));
+    }
+    if (!members.length) return undefined;
+    const result = factory.createTypeLiteralNode(members);
+    if (!type.isUnion()) return result;
+    const nullable = type.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)).map(t => scalarType(t));
+    if (nullable.every((t): t is ts.TypeNode => !!t)) return factory.createUnionTypeNode([result, ...nullable]);
+    return undefined;
+  }
   const scalarProps = new Map<string, ts.TypeLiteralNode>();
   function sourceReact(identifier: ts.Identifier): boolean {
     return checker.getSymbolAtLocation(identifier)?.declarations?.some(declaration => {
@@ -1651,7 +1671,8 @@ export function compileComponent(text: string, options: CompileOptions): Compile
         catch { /* The general HTML boundary handles unprojectable props. */ }
       }
       const type = scalarType(checker.getTypeOfSymbolAtLocation(property, declaration))
-        ?? (ts.isPropertySignature(declaration) ? boundComponentProps(declaration.type) : undefined) ?? projected;
+        ?? (ts.isPropertySignature(declaration) ? boundComponentProps(declaration.type) : undefined) ?? projected
+        ?? mappedScalarProps(checker.getTypeOfSymbolAtLocation(property, declaration));
       return type ? [factory.createPropertySignature(ts.getCombinedModifierFlags(declaration)&ts.ModifierFlags.Readonly?[factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)]:undefined, factory.createStringLiteral(property.name),
         property.flags & ts.SymbolFlags.Optional ? factory.createToken(ts.SyntaxKind.QuestionToken) : undefined, type)] : [];
     });
