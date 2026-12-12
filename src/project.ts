@@ -324,6 +324,17 @@ export function compileProject(input: ProjectOptions): ProjectResult {
       if (!typeOnly && target.flags & ts.SymbolFlags.Value) values.add(item.name);
       if (typeOnly || target.flags & (ts.SymbolFlags.Type | ts.SymbolFlags.Namespace)) types.add(item.name);
     }
+    // A package's declarations can describe only the type namespace of a
+    // runtime export. Explicit JavaScript exports still own a value even
+    // when TypeScript resolves a barrel alias through that declaration.
+    if (!source.isDeclarationFile && sourceFrontend(source) === 'javascript') {
+      for (const statement of source.statements) {
+        if (!ts.isExportDeclaration(statement) || statement.isTypeOnly || !statement.exportClause) continue;
+        if (ts.isNamedExports(statement.exportClause)) {
+          for (const entry of statement.exportClause.elements) if (!entry.isTypeOnly) values.add(entry.name.text);
+        } else values.add(statement.exportClause.name.text);
+      }
+    }
     return { values, types };
   }
   function load(filename: string): Module | undefined {
