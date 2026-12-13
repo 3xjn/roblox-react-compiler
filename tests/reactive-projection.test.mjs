@@ -23,7 +23,8 @@ test('fixed slots preserve argument observation and spread fallback', () => {
 
 test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {
   const output = lower('export function ratio(x,lo,hi) {return (x-lo)*100/(hi-lo)}');
-  assert.match(output, /"ordinary", "nnn", \(values: readonly unknown\[\]\): number =>/);
+  assert.match(output, /"ordinary", "nnn", __t\w+, true/);
+  assert.match(output, /"ratio": \(input: .*Binding<readonly \[number, number, number\]>\) => input.map\(__t\w+\)/);
   assert.match(output, /values\[2\] as number/);
   assert.match(output, /\.binary\("\/"/);
 });
@@ -34,6 +35,8 @@ test('a predicate may depend on the type but not identity of a second input', ()
 });
 
 test('mutable and unsupported reads cannot become projections', () => {
+  assert.doesNotMatch(lower('export function f(x){return x*2+1} f=()=>0;'), /export const nativeBindings/);
+  assert.doesNotMatch(lower('function f(x){return x*2+1}'), /export const nativeBindings/);
   for (const body of [
     'let n=1;function f(x){return x*n+1}',
     'function f(x){return x.value*2+1}',

@@ -72,6 +72,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const operations=fresh('__o'),nulls=fresh('__n'),dependencies=fresh('__jsDependencies'),contextName=fresh('__javascriptValues');
   const imports=new Map<ts.Symbol,string>(),cells=new Map<ts.Symbol,Cell>(),declarations=new Map<ts.Declaration,Cell>();
   const exported=new Map<string,string>(),nativeTypes=new Map<string,{module:string;name:string;alias:string}>();
+  const numericKernels=new Map<ts.FunctionDeclaration,{name:string;source:string;arity:number}>();
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
   const nativeType=(type:ValueTypeBinding)=>{
@@ -353,6 +354,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(constructor)return callback;
     const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
     const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
+    if(plan?.kernel&&ts.isFunctionDeclaration(node)){
+      const name=fresh('__jsNumeric');
+      numericKernels.set(node,{name,source:plan.kernel,arity:plan.inputs.length});
+      extra[1]=name;
+    }
     // A rest parameter or arguments (including lexical arrow reads) observes
     // the logical argument array. Other functions only read fixed slots.
     if(!asynchronous&&!readsArguments&&!node.parameters.some(p=>p.dotDotDotToken)){
@@ -761,7 +767,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   }
   // The factory snapshots exports after direct module evaluation, just as
   // the graph linker does. Only deferred writes need a live reference.
-  for (const {identifier, symbol, deferred} of moduleBindingStability(source, checker).writes) {
+  const writes=moduleBindingStability(source, checker).writes;
+  const bindingFields:string[]=[];
+  for (const {identifier, symbol, deferred} of writes) {
     if (!deferred || !publicBindings.has(symbol)) continue;
     const declaration = symbol.declarations?.find(ts.isClassDeclaration);
     if (declaration && ts.findAncestor(identifier, owner => owner === declaration)) continue;
@@ -777,6 +785,16 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const owned=declaration?checker.getExportSpecifierLocalTargetSymbol(declaration):alias;
     const cell=owned&&(cells.get(owned)??owned.declarations?.map(declaration=>declarations.get(declaration)).find(Boolean));
     const imported=owned&&imports.get(owned);
+    // Only expose pure, never reassigned exports. A single tuple signal
+    // delivers a consistent snapshot when several dependencies change.
+    const fn=owned?.declarations?.length===1?owned.declarations[0]:undefined;
+    if(fn&&ts.isFunctionDeclaration(fn)&&!writes.some(w=>w.symbol===owned||w.symbol.declarations?.includes(fn))){
+      const kernel=numericKernels.get(fn);
+      if(kernel){
+        const tuple=Array(kernel.arity).fill('number').join(', ');
+        bindingFields.push(`${quote(item.name)}: (input: import("@rbxts/react").Binding<readonly [${tuple}]>) => input.map(${kernel.name})`);
+      }
+    }
     if(cell)exported.set(item.name,op('read',cell.name));else if(imported)exported.set(item.name,imported);
     else report(item.declarations?.[0]??source,`No executable value for JavaScript export ${item.name}.`,'javascript-export');
   }
@@ -798,6 +816,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const publicFactory=runtimeType?`\nexport function create(${dependencies}: Dependencies): ${publicType};\nexport function create(${dependencies}: Dependencies): unknown { return createRuntime(${dependencies}); }\n`:'';
   const output=`// Compiled from actual JavaScript ${quote(options.filename)}. Public declarations are a trusted ABI, not an implementation type proof.\n${publicImport}${[...nativeTypes.values()].map(type=>type.name==='*'?`import type * as ${type.alias} from ${quote(type.module)};`:`import type { ${type.name} as ${type.alias} } from ${quote(type.module)};`).join('\n')}
 export interface Dependencies { readonly ${quote(contextName)}: { ${providerShape} }; ${fieldsText} }
+${[...numericKernels.values()].map(kernel=>`const ${kernel.name} = ${kernel.source};`).join('\n')}
+${bindingFields.length?`export const nativeBindings = { ${bindingFields.join(', ')} };`:''}
 ${runtimeShape}export function ${factory}(${dependencies}: Dependencies): ${runtimeType??publicType};
 export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
