@@ -1,5 +1,59 @@
 import ts from 'typescript';
 
+// Candidate discovery only. The runtime must also prove that the executed
+// path read plain data, called pure operations and wrote only a fresh record.
+export function recordProjection(node:ts.FunctionDeclaration,checker:ts.TypeChecker):boolean {
+  if(!node.body || !ts.isSourceFile(node.parent) || node.parameters.length!==2 ||
+    node.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken))return false;
+  const [start,...rest]=node.body.statements;
+  const end=rest.at(-1);
+  if(!start||!ts.isVariableStatement(start)||start.declarationList.declarations.length!==1||
+    !end||!ts.isReturnStatement(end)||!end.expression||!ts.isIdentifier(end.expression)||
+    !rest.some(ts.isForInStatement))return false;
+  const out=start.declarationList.declarations[0]!;
+  if(!ts.isIdentifier(out.name)||!out.initializer||!ts.isObjectLiteralExpression(out.initializer)||
+    out.initializer.properties.length||checker.getSymbolAtLocation(end.expression)!==checker.getSymbolAtLocation(out.name))return false;
+  let valid=true;
+  function visit(n:ts.Node):void {
+    if(!valid)return;
+    if(ts.isIdentifier(n)){
+      if(ts.isPropertyAccessExpression(n.parent)&&n.parent.name===n)return;
+      const decl=checker.getSymbolAtLocation(n)?.valueDeclaration;
+      if(decl&&decl.pos>=node.pos&&decl.end<=node.end&&decl!==node)return;
+      // A read of a realm global through the tracing provider always bails.
+      if(!decl&&n.text==='Object'&&ts.isPropertyAccessExpression(n.parent)&&n.parent.expression===n)return;
+      valid=false;return;
+    }
+    if(ts.isFunctionLike(n)||ts.isClassLike(n)||ts.isArrayBindingPattern(n)||ts.isObjectBindingPattern(n)||ts.isSpreadElement(n)||
+      ts.isObjectLiteralExpression(n)&&n!==out.initializer||ts.isArrayLiteralExpression(n)||
+      n.kind===ts.SyntaxKind.ThisKeyword||ts.isMetaProperty(n)||ts.isJsxElement(n)||
+      ts.isJsxSelfClosingElement(n)||ts.isJsxFragment(n)||ts.isRegularExpressionLiteral(n)||
+      ts.isVariableDeclarationList(n)&&!(n.flags&ts.NodeFlags.Const)) {valid=false;return;}
+    ts.forEachChild(n,visit);
+  }
+  visit(node.body);
+  return valid;
+}
+
+// A constant null return, or a leading null guard, can be certified without
+// trusting the remainder of a user-supplied callback.
+export function nullReturn(node:ts.SignatureDeclaration,checker:ts.TypeChecker):'always'|'null'|undefined {
+  if(!ts.isArrowFunction(node)&&!ts.isFunctionExpression(node)&&!ts.isFunctionDeclaration(node)&&!ts.isMethodDeclaration(node))return;
+  if(!node.body||node.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken))return;
+  if(!ts.isBlock(node.body))return node.body.kind===ts.SyntaxKind.NullKeyword?'always':undefined;
+  const first=node.body.statements[0];
+  if(!first)return;
+  if(ts.isReturnStatement(first)&&first.expression?.kind===ts.SyntaxKind.NullKeyword)return 'always';
+  const param=node.parameters[0];
+  if(!param||!ts.isIfStatement(first)||!ts.isBinaryExpression(first.expression))return;
+  const test=first.expression;
+  const symbol=checker.getSymbolAtLocation(param.name);
+  if(!symbol||symbol.declarations?.length!==1||!ts.isIdentifier(test.left)||checker.getSymbolAtLocation(test.left)!==symbol||
+    test.operatorToken.kind!==ts.SyntaxKind.EqualsEqualsEqualsToken||test.right.kind!==ts.SyntaxKind.NullKeyword)return;
+  const ret=ts.isBlock(first.thenStatement)?first.thenStatement.statements[0]:first.thenStatement;
+  if(ret&&ts.isReturnStatement(ret)&&ret.expression?.kind===ts.SyntaxKind.NullKeyword)return 'null';
+}
+
 export interface Projection {
   // n = numeric value, s = primitive string, t = typeof only.
   readonly inputs: string;

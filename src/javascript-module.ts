@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import {projection} from './reactive-projection.ts';
+import {projection,recordProjection,nullReturn} from './reactive-projection.ts';
 import {moduleBindingStability} from './module-stability.ts';
 import type {Diagnostic,GlobalBinding,ValueTypeBinding} from './index.ts';
 import type {DataImportBinding} from './data-module.ts';
@@ -99,7 +99,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(clause.namedBindings&&ts.isNamespaceImport(clause.namedBindings))add(clause.namedBindings.name,'*');
     else if(clause.namedBindings)for(const item of clause.namedBindings.elements)if(!item.isTypeOnly)add(item.name,(item.propertyName??item.name).text);
   }
-  const op=(name:string,...args:string[])=>`${operations}.${name}(${args.join(', ')})`;
+  let provider=operations;
+  const op=(name:string,...args:string[])=>`${provider}.${name}(${args.join(', ')})`;
   const symbolAt=(node:ts.Identifier)=>ts.isShorthandPropertyAssignment(node.parent)?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node);
   // Local values need no runtime binding when every read is dominated by
   // initialization. Keep checked cells for mutation, TDZ and hoisted reads.
@@ -184,7 +185,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const cell=cellAt(node);if(cell)return cell.direct?cell.name:op('read',cell.name);
     if(node.text==='undefined')return 'undefined';
     if(node.text==='arguments'&&context.argumentsValue)return context.argumentsValue;
-    const global=globals.get(node.text);if(global)return dependency(global.name,global.valueType);
+    const global=globals.get(node.text);
+    if(global){
+      const value=dependency(global.name,global.valueType);
+      return provider===operations?value:op('untracked',value);
+    }
     report(node,`No shared native owner for JavaScript global ${node.text}.`,'javascript-global');return 'undefined';
   }
   function iife(lines:readonly string[],value:string):string{return `(() => { ${lines.join('\n')} return ${value}; })()`;}
@@ -377,6 +382,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):slots?.[index]??`${args}[${index}]`;
       bind(parameter.name,value,parameterInit,context,true,parameter.initializer);
     });
+    const outerProvider=provider;
+    const trace=slots&&ts.isFunctionDeclaration(node)&&recordProjection(node,checker)?fresh('__jsTrace'):undefined;
+    if(trace)provider=trace;
     let body:string;
     if(ts.isBlock(node.body!)){
       const statements=node.body!.statements;
@@ -391,7 +399,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const name=ts.isFunctionExpression(node)&&node.name?node.name.text:ts.isFunctionDeclaration(node)&&node.name?node.name.text:inferredName;
     const params=slots?[receiver,newTarget,...slots].map(slot=>slot+': unknown').join(', ')
       :`${receiver}: unknown, ${args}: readonly unknown[]${constructor?'':`, ${newTarget}: unknown`}`;
-    const callback=`(${params}): unknown => {\n${body}\n}`;
+    provider=outerProvider;
+    const callback=trace?op('recordBuilder',provider,`(${trace}: typeof ${provider}, ${params}): unknown => {\n${body}\n}`):`(${params}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
     const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
     if(plan?.kernel&&ts.isFunctionDeclaration(node)){
@@ -406,8 +415,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       extra.push('true');
     }
     const value=op(asynchronous?'asyncFunctionValue':slots?'functionSlots':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
-    if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,value)};`],op('read',privateCell.name));
-    return value;
+    const guard=slots?nullReturn(node,checker):undefined;
+    const result=guard?op('nullReturn',value,quote(guard)):value;
+    if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,result)};`],op('read',privateCell.name));
+    return result;
   }
   function namedExpression(node:ts.Expression,context:FunctionContext,key?:string):string {
     let value=node;while(ts.isParenthesizedExpression(value))value=value.expression;

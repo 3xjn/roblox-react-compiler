@@ -12,6 +12,19 @@ function lower(source) {
   return result.source;
 }
 
+test('closed record builders trace reads and reject captured or escaping work', () => {
+  const build=body=>lower('let outside=1; function f(a,b){const out={};for(const k in a){'+body+'}return out}');
+  assert.match(build('if(a[k])out[k]=b[k](a[k]);'),/\.recordBuilder\(/);
+  for(const body of ['out[k]=outside','out[k]=this[k]','out[k]=()=>a[k]','out[k]={x:a[k]}','out[k]=arguments[0]']){
+    assert.doesNotMatch(build(body),/\.recordBuilder\(/,body);
+  }
+  assert.match(lower('const f=()=>null;'),/\.nullReturn\(/);
+  assert.match(lower('function f(x){if(x===null)return null;return x()}'),/\.nullReturn\(/);
+  for(const source of ['const f=(x=g())=>null','function f(x){x();return null}','function f(x){if(x==null)return null;return x()}']){
+    assert.doesNotMatch(lower('function g(){};'+source),/\.nullReturn\(/);
+  }
+});
+
 test('fixed slots preserve argument observation and spread fallback', () => {
   const output=lower('function fixed(a,b){return b} function rest(...a){return a} function outer(){return ()=>arguments.length} fixed(1,undefined);fixed(...rest(1))');
   assert.match(output, /"fixed", 2, "ordinary"\)/);
