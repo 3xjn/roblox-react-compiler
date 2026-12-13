@@ -26,6 +26,7 @@ test('template substitutions use ordered string conversion including traced keys
 
 test('template choices preformat scalar outcomes and retain ordered live conditions', () => {
   const code=lower('export function run(f){return `${(f()?-1:1)*50}% ${f()?"left":"right"} ${f()?-0:3}`}');
+  assert.match(code,/const __formats = \[\["-50% left 0","-50% left 3"/);
   assert.doesNotMatch(code,/\.(string|unary|binary)\(/);
   const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   const exports={};
@@ -34,11 +35,19 @@ test('template choices preformat scalar outcomes and retain ordered live conditi
     functionSlots:body=>(...args)=>body(undefined,undefined,...args),
     callSlots:(fn,receiver,count,...args)=>fn.apply(receiver,args)};
   const {run}=exports.create({__javascriptValues:{ops,nulls:{}}});
-  for(const [inputs,expected] of [[[true,0,1],'-50% right 0'],[['',1,false],'50% left 3']]){
+  for(let mask=0;mask<8;mask++){
+    const inputs=[mask&4,mask&2,mask&1];
+    const expected=`${inputs[0]?'-50':'50'}% ${inputs[1]?'left':'right'} ${inputs[2]?0:3}`;
     let calls=0;
     assert.equal(run(()=>inputs[calls++]),expected);
     assert.equal(calls,3);
   }
+  let calls=0;
+  assert.throws(()=>run(()=>{if(++calls===2)throw Error('stop');return true}),/stop/);
+  assert.equal(calls,2);
+  assert.match(lower('function f(x){return `x:${x?1:2}px`}'),/\? "x:1px" : "x:2px"/);
+  for(const source of ['`${x?1:2}${y}`','`'+'${x?1:2}'.repeat(5)+'`'])
+    assert.doesNotMatch(lower('function f(x,y){return '+source+'}'),/const __formats/);
   for(const expr of ['b?x:1','(b?-1:1)*x','(b?x():1)*2','(b?"left":1)*2'])
     assert.match(lower('function f(b,x){return `${'+expr+'}`}'),/\.string\(/);
 });

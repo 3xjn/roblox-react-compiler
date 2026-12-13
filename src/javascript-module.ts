@@ -83,6 +83,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
   const computedShapes:number[]=[],computedTable=fresh('__computedShapes');
   const scalarFields=new Map<string,string>();
+  const formatted=new Map<string,number>(),formatTable=fresh('__formats');
   const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
@@ -719,7 +720,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   }
   // A literal choice in a template only depends on its predicate. Keep that
   // expression at the original substitution site and preformat both outcomes.
-  function templateChoice(input:ts.Expression,context:FunctionContext):string|undefined {
+  function templateChoice(input:ts.Expression) {
     function unwrap(n:ts.Expression):ts.Expression {
       while(ts.isParenthesizedExpression(n))n=n.expression;
       return n;
@@ -748,7 +749,30 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     const yes=format(choice.whenTrue), no=format(choice.whenFalse);
     if(yes===undefined||no===undefined)return;
-    return `(${condition(choice.condition,context)} ? ${quote(yes)} : ${quote(no)})`;
+    return {predicate:choice.condition,yes,no};
+  }
+  // The only live inputs to a finite template are its ordered predicates.
+  // Keep repeated predicates distinct: each may call user code or read a getter.
+  function finiteTemplate(node:ts.TemplateExpression,context:FunctionContext):string|undefined {
+    if(node.templateSpans.length>4||node.getWidth()>512)return;
+    const choices=[];
+    for(const span of node.templateSpans){
+      const choice=templateChoice(span.expression);
+      if(!choice)return;
+      choices.push(choice);
+    }
+    let outputs=[node.head.text];
+    for(const [i,{yes,no}] of choices.entries()){
+      const suffix=node.templateSpans[i]!.literal.text;
+      outputs=outputs.flatMap(prefix=>[prefix+yes+suffix,prefix+no+suffix]);
+    }
+    if(choices.length===1)
+      return `(${condition(choices[0]!.predicate,context)} ? ${quote(outputs[0])} : ${quote(outputs[1])})`;
+    const key=quote(outputs),index=formatted.get(key)??formatted.size;
+    formatted.set(key,index);
+    const bits=choices.map(({predicate},i)=>
+      `(${condition(predicate,context)} ? 0 : ${1<<(choices.length-1-i)})`);
+    return `${formatTable}[${index}][${bits.join(' + ')}]`;
   }
   function expression(node:ts.Expression,context:FunctionContext):string {
     if(ts.isParenthesizedExpression(node)||ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)||ts.isNonNullExpression(node)||ts.isSatisfiesExpression(node))return `(${expression(node.expression,context)})`;
@@ -940,13 +964,18 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return iife(lines,object);
     }
     if(ts.isTemplateExpression(node)){
+      if(provider===operations){
+        const finite=finiteTemplate(node,context);
+        if(finite)return finite;
+      }
       // Each substitution must finish ToString before the next expression
       // runs. Only concatenate native strings, never use JS addition's
       // default primitive hint for a template operand.
       const parts:string[]=node.head.text?[quote(node.head.text)]:[];
       for(const span of node.templateSpans){
-        const choice=provider===operations?templateChoice(span.expression,context):undefined;
-        parts.push(choice??op('string',expression(span.expression,context)));
+        const choice=provider===operations?templateChoice(span.expression):undefined;
+        parts.push(choice?`(${condition(choice.predicate,context)} ? ${quote(choice.yes)} : ${quote(choice.no)})`
+          :op('string',expression(span.expression,context)));
         if(span.literal.text)parts.push(quote(span.literal.text));
       }
       return '('+parts.join(' + ')+')';
@@ -1249,6 +1278,7 @@ export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
 ${uninitialized?`const ${uninitialized} = {};`:''}
+${formatted.size?`const ${formatTable} = [${[...formatted.keys()].join(', ')}];`:''}
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
 ${computedShapes.length?`const ${computedTable} = [${computedShapes.map(count=>op('computedShape',String(count))).join(', ')}];`:''}
 ${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
