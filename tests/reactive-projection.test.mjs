@@ -14,10 +14,11 @@ function lower(source) {
 
 test('fixed slots preserve argument observation and spread fallback', () => {
   const output=lower('function fixed(a,b){return b} function rest(...a){return a} function outer(){return ()=>arguments.length} fixed(1,undefined);fixed(...rest(1))');
-  assert.match(output, /"fixed", 2, "ordinary", undefined, undefined, true/);
+  assert.match(output, /"fixed", 2, "ordinary"\)/);
+  assert.match(output, /\.functionSlots\(/);
   assert.match(output, /"rest", 0, "ordinary"\)/);
   assert.match(output, /"outer", 0, "ordinary"\)/);
-  assert.match(output, /\.callPositional\(/);
+  assert.match(output, /\.callSlots\(/);
   assert.match(output, /\.call\(/);
 });
 

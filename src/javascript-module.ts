@@ -103,6 +103,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   // initialization. Keep checked cells for mutation, TDZ and hoisted reads.
   const checked = new Set<ts.Symbol>();
   const markTarget=(node:ts.Node):void=>{
+    // A property assignment reads the base and key, it does not rebind them.
+    // The normal walk still sees assignments nested in either expression.
+    if(ts.isPropertyAccessExpression(node)||ts.isElementAccessExpression(node))return;
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
       if(symbol)checked.add(symbol);
@@ -268,16 +271,27 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       }
       return current;
     };
-    const base=flatten(node),current=fresh('__jsChain'),receiver=fresh('__jsReceiver');
+    const base=flatten(node);
+    const call=(fn:string,receiver:string,args:readonly ts.Expression[])=>args.some(ts.isSpreadElement)
+      ?op('call',fn,receiver,packet(args,context))
+      :op('callSlots',fn,receiver,String(args.length),...args.map(arg=>expression(arg,context)));
+    // Straight-line reads and free calls need no synthetic closure. Method
+    // calls still capture the receiver before evaluating their arguments.
+    if(steps.every(({node:item},i)=>!item.questionDotToken&&(!ts.isCallExpression(item)||i===0))){
+      let value=expression(base,context);
+      for(const {node:item} of steps){
+        if(ts.isCallExpression(item))value=call(value,'undefined',item.arguments);
+        else value=op('get',value,ts.isPropertyAccessExpression(item)?quote(item.name.text):expression(item.argumentExpression,context));
+      }
+      return value;
+    }
+    const current=fresh('__jsChain'),receiver=fresh('__jsReceiver');
     const lines=[`let ${current}: unknown = ${expression(base,context)};`,`let ${receiver}: unknown = undefined;`];
     for(const step of steps){
       const item=step.node;
       if(item.questionDotToken)lines.push(`if (${current} === undefined || ${current} === ${nulls}.value) return undefined;`);
       if(ts.isCallExpression(item)){
-        const args=item.arguments;
-        const invoke=args.some(ts.isSpreadElement)
-          ?op('call',current,receiver,packet(args,context))
-          :op('callPositional',current,receiver,`[${args.map(arg=>expression(arg,context)).join(', ')}]`,String(args.length));
+        const invoke=call(current,receiver,item.arguments);
         lines.push(`${current} = ${invoke};`,`${receiver} = undefined;`);
       }else{
         const key=ts.isPropertyAccessExpression(item)?quote(item.name.text):expression(item.argumentExpression,context);
@@ -333,9 +347,12 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const parameterCells:string[]=[];
     for(const parameter of node.parameters)allocate(parameter.name,'let',parameterCells);
     const parameterInit:string[]=[];
+    const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
+    const slots=!constructor&&!asynchronous&&!plan&&!readsArguments&&node.parameters.length<=16
+      &&!node.parameters.some(p=>p.dotDotDotToken)?node.parameters.map(()=>fresh('__jsSlot')):undefined;
     node.parameters.forEach((parameter,index)=>{
       const value=parameter.dotDotDotToken
-        ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):`${args}[${index}]`;
+        ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):slots?.[index]??`${args}[${index}]`;
       bind(parameter.name,value,parameterInit,context,true,parameter.initializer);
     });
     let body:string;
@@ -350,9 +367,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     else body=[...argumentsPrologue,...parameterCells,...parameterInit,`return ${expression(node.body as ts.Expression,context)};`].join('\n');
     let length=0;for(const parameter of node.parameters){if(parameter.dotDotDotToken||parameter.initializer)break;length++;}
     const name=ts.isFunctionExpression(node)&&node.name?node.name.text:ts.isFunctionDeclaration(node)&&node.name?node.name.text:inferredName;
-    const callback=`(${receiver}: unknown, ${args}: readonly unknown[]${constructor?'':`, ${newTarget}: unknown`}): unknown => {\n${body}\n}`;
+    const params=slots?[receiver,newTarget,...slots].map(slot=>slot+': unknown').join(', ')
+      :`${receiver}: unknown, ${args}: readonly unknown[]${constructor?'':`, ${newTarget}: unknown`}`;
+    const callback=`(${params}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
-    const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
     const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
     if(plan?.kernel&&ts.isFunctionDeclaration(node)){
       const name=fresh('__jsNumeric');
@@ -361,11 +379,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     // A rest parameter or arguments (including lexical arrow reads) observes
     // the logical argument array. Other functions only read fixed slots.
-    if(!asynchronous&&!readsArguments&&!node.parameters.some(p=>p.dotDotDotToken)){
+    if(!slots&&!asynchronous&&!readsArguments&&!node.parameters.some(p=>p.dotDotDotToken)){
       if(!plan)extra.push('undefined','undefined');
       extra.push('true');
     }
-    const value=op(asynchronous?'asyncFunctionValue':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
+    const value=op(asynchronous?'asyncFunctionValue':slots?'functionSlots':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
     if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,value)};`],op('read',privateCell.name));
     return value;
   }
@@ -509,6 +527,19 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const factory=children.length>1?binding.multiple:binding.factory;
     return iife(lines,op('call',dependency(factory.name,factory.valueType),'undefined',op('array',`[${tag}, ${props}]`,'2')));
   }
+  // In a branch only truth matters. Keep operand-valued logical expressions
+  // on the ordinary path everywhere else (0, "", and null are distinct).
+  function condition(node:ts.Expression,context:FunctionContext):string {
+    if(ts.isParenthesizedExpression(node))return condition(node.expression,context);
+    if(ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.ExclamationToken)
+      return `(!${condition(node.operand,context)})`;
+    if(ts.isBinaryExpression(node)){
+      const token=ts.tokenToString(node.operatorToken.kind);
+      if(token==='&&'||token==='||')return `(${condition(node.left,context)} ${token} ${condition(node.right,context)})`;
+      if(token==='==='||token==='!==')return expression(node,context);
+    }
+    return op('truthy',expression(node,context));
+  }
   function expression(node:ts.Expression,context:FunctionContext):string {
     if(ts.isParenthesizedExpression(node)||ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)||ts.isNonNullExpression(node)||ts.isSatisfiesExpression(node))return `(${expression(node.expression,context)})`;
     if(ts.isIdentifier(node))return id(node,context);
@@ -557,9 +588,13 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       }
       return chain(node,context);
     }
-    if(ts.isConditionalExpression(node))return `(${op('truthy',expression(node.condition,context))} ? ${expression(node.whenTrue,context)} : ${expression(node.whenFalse,context)})`;
+    if(ts.isConditionalExpression(node))return `(${condition(node.condition,context)} ? ${expression(node.whenTrue,context)} : ${expression(node.whenFalse,context)})`;
     if(ts.isBinaryExpression(node)){
       const operator=ts.tokenToString(node.operatorToken.kind)!;
+      if(operator==='==='||operator==='!=='){
+        const same=op('strictEqual',expression(node.left,context),expression(node.right,context));
+        return operator==='==='?same:`(!${same})`;
+      }
       if(node.operatorToken.kind===ts.SyntaxKind.CommaToken)return iife([`${expression(node.left,context)};`],expression(node.right,context));
       if(['&&','||','??'].includes(operator))return logical(operator,expression(node.left,context),()=>expression(node.right,context));
       if(node.operatorToken.kind===ts.SyntaxKind.EqualsToken&&pattern(node.left)){
@@ -652,7 +687,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     if(ts.isExpressionStatement(node))return ts.isStringLiteral(node.expression)?'':`${expression(node.expression,context)};`;
     if(ts.isReturnStatement(node))return `return ${node.expression?expression(node.expression,context):'undefined'};`;
-    if(ts.isIfStatement(node))return `if (${op('truthy',expression(node.expression,context))}) ${body(node.thenStatement,context)}${node.elseStatement?` else ${body(node.elseStatement,context)}`:''}`;
+    if(ts.isIfStatement(node))return `if (${condition(node.expression,context)}) ${body(node.thenStatement,context)}${node.elseStatement?` else ${body(node.elseStatement,context)}`:''}`;
     if(ts.isWhileStatement(node))return `while (${op('truthy',expression(node.expression,context))}) ${body(node.statement,{...context,switchBreak:undefined})}`;
     if(ts.isDoStatement(node))return `do ${body(node.statement,{...context,switchBreak:undefined})} while (${op('truthy',expression(node.expression,context))});`;
     if(ts.isForStatement(node)){

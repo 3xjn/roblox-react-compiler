@@ -14,9 +14,24 @@ function lower(code) {
 
 test('argument packets and immutable local props compile to direct reads', () => {
   const code = lower('export function f(props) { const {x: alias, ...rest} = props; const sum = alias + 1; return () => [sum, rest]; }');
-  assert.match(code, /: unknown = __t\w+\[0\];/);
+  assert.match(code, /\.functionSlots\(\(__t\w+: unknown, __t\w+: unknown, __t\w+: unknown\)/);
   assert.doesNotMatch(code, /\.binding\("\w+", "(props|alias|sum|rest)"\)/);
   assert.match(code, /\.objectRest\(/);
+});
+
+test('branch lowering preserves short-circuiting and operand values', () => {
+  const code=lower('function f(a,b){if(a.x===b && !a.y)return a||b;return b(a).x}');
+  assert.match(code,/if \(\(.*\.strictEqual\(.*\.get\(.*"x"\).* && \(!.*\.truthy\(/);
+  assert.match(code,/\.get\(.*\.callSlots\(/);
+  assert.match(code,/\.truthy\(\w+\) \? \w+ : \w+/);
+  assert.match(lower('function g(a){return a?.f(a)}'), /=== undefined/);
+});
+
+test('mutating a property preserves the fixed receiver and computed key bindings', () => {
+  const code=lower('function update(key, value){const ref={};ref[key]=value;return ref[key]}');
+  assert.doesNotMatch(code, /\.binding\("\w+", "(ref|key|value)"\)/);
+  assert.match(code, /\.set\(/);
+  assert.match(lower('function f(i,a){a[i++]=42}'), /\.binding\("let", "i"\)/);
 });
 
 test('temporal dead zones, mutations, hoisted reads and module bindings retain checked storage', () => {
