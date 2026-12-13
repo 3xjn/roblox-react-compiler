@@ -12,6 +12,15 @@ function lower(code) {
   return result.source;
 }
 
+test('static record reads share plans without grouping observable initializers', () => {
+  const code=lower('function f(x,y){const {a,b:c,...d}=x;const {a:e,b:g,...h}=y;return [a,c,d,e,g,h]}');
+  assert.equal(code.match(/\.readPattern\(/g)?.length,1);
+  assert.equal(code.match(/__readPatterns\[0\]\(/g)?.length,2);
+  for(const pattern of ['a,b=1,c','a,[x]:b,c','a,b:{y},c','a,b,c=()=>a']){
+    assert.doesNotMatch(lower('function f(x){const {'+pattern+'}=x}'),/\.readPattern\(/);
+  }
+});
+
 test('exclusive switch arms avoid exception handlers and test cases before default', () => {
   const code=lower('function f(x,a,b){switch(x){case a(): { x(); break; } default: return 5; case b(): break;}}');
   assert.equal(code.match(/\.strictEqual\(/g)?.length,2);

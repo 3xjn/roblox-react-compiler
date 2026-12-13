@@ -74,6 +74,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const exported=new Map<string,string>(),nativeTypes=new Map<string,{module:string;name:string;alias:string}>();
   const numericKernels=new Map<ts.FunctionDeclaration,{name:string;source:string;arity:number}>();
   const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
+  const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
   const nativeType=(type:ValueTypeBinding)=>{
@@ -475,6 +476,20 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     const capture=fresh('__jsDestructure');output.push(`const ${capture}: unknown = ${value};`);
     if(ts.isObjectBindingPattern(name)){
+      // Static field reads may be grouped only if no partial initialization
+      // is observable through a getter, default expression or computed key.
+      if(name.elements.length>=3 && name.elements.length<=48 && name.elements.every(item=>
+        ts.isIdentifier(item.name) && cellAt(item.name)?.direct && !item.initializer &&
+        (!item.propertyName || ts.isIdentifier(item.propertyName) || ts.isStringLiteral(item.propertyName)))){
+        const keys=name.elements.filter(item=>!item.dotDotDotToken)
+          .map(item=>(item.propertyName as ts.Identifier|ts.StringLiteral|undefined)?.text??(item.name as ts.Identifier).text);
+        const signature=quote(keys)+', '+String(keys.length!==name.elements.length);
+        const index=patterns.get(signature)??patterns.size;
+        patterns.set(signature,index);
+        const locals=name.elements.map(item=>cellAt(item.name as ts.Identifier)!.name);
+        output.push(`const [${locals.join(', ')}] = ${patternTable}[${index}](${capture});`);
+        return;
+      }
       const excluded:string[]=[];
       // Object destructuring performs RequireObjectCoercible even for {}.
       output.push(`${op('requireObject',capture)};`);
@@ -934,6 +949,7 @@ export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
+${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
 ${bodyText}\n${footer}\n}${publicFactory}
 `;
   return {diagnostics,...(diagnostics.length?{}:{source:output}),runtimeExports:Object.freeze([...exported.keys()]),sourceValueContext:{name:contextName,bindings:providers}};
