@@ -48,11 +48,24 @@ test('record kernels slice conditional writes and retain the coercion path', () 
     'out[axis?"height":"width"]=both?delta:label;return out}';
   const code=lower(source);
   assert.match(code,/\.scalarInputs\(/);
+  assert.match(code,/\.scalarField\(/);
   const exports={};
   const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
   new Function('exports',outputText)(exports);
   let differences=0;
+  const evaluations=[];
   const ops={
+    scalarField:compute=>{
+      let previous,result;
+      return (...args)=>{
+        if(!previous || args.some((v,i)=>!Object.is(v,previous[i]))){
+          evaluations.push(args);
+          result=compute(...args);
+          previous=args;
+        }
+        return result;
+      };
+    },
     scalarInputs:(...args)=>args.every(x=>['boolean','number','undefined'].includes(typeof x)),
     computedShape:n=>items=>Object.fromEntries(Array.from({length:n},(_,i)=>[items[i*2],items[i*2+1]])),
     functionSlots:fn=>(...args)=>fn(undefined,undefined,...args),
@@ -62,6 +75,13 @@ test('record kernels slice conditional writes and retain the coercion path', () 
   };
   const {make}=exports.create({__javascriptValues:{ops,nulls:{value:null}}});
   const expected=new Function(source.slice(7)+';return make')();
+  make(false,true,1,5);
+  evaluations.length=0;
+  assert.deepEqual(make(false,true,1,6),expected(false,true,1,6));
+  assert.deepEqual(evaluations,[[true,1,6]]);
+  evaluations.length=0;
+  make(false,true,1,6);
+  assert.deepEqual(evaluations,[]);
   for(const axis of [false,true]) for(const both of [false,true]) for(const x of [0,undefined,2.5,NaN,-0]){
     differences=0;
     const result=make(axis,both,x,5);

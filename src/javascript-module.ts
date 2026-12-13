@@ -82,6 +82,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const numericKernels=new Map<ts.FunctionDeclaration,{name:string;source:string;arity:number}>();
   const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
   const computedShapes:number[]=[],computedTable=fresh('__computedShapes');
+  const scalarFields=new Map<string,string>();
   const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
@@ -505,7 +506,12 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     provider=outerProvider;
     if(slots && !trace && provider===operations && ts.isFunctionDeclaration(node)){
       const kernel=recordKernel(node,checker,slots,op,count=>
-        `${computedTable}[${computedShapes.push(count)-1}]`);
+        `${computedTable}[${computedShapes.push(count)-1}]`,(expression,deps)=>{
+          const compute='('+deps.map(name=>name+': unknown').join(', ')+'): unknown => '+expression;
+          let name=scalarFields.get(compute);
+          if (!name) scalarFields.set(compute,name=fresh('__scalarField'));
+          return name+'('+deps.join(', ')+')';
+        });
       if(kernel)body=kernel+'\n'+body;
     }
     const callback=trace?op('recordBuilder',provider,`(${trace}: typeof ${provider}, ${params}): unknown => {\n${body}\n}`):`(${params}): unknown => {\n${body}\n}`;
@@ -1245,6 +1251,7 @@ ${uninitialized?`const ${uninitialized} = {};`:''}
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
 ${computedShapes.length?`const ${computedTable} = [${computedShapes.map(count=>op('computedShape',String(count))).join(', ')}];`:''}
 ${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
+${[...scalarFields].map(([compute,name])=>'const '+name+' = '+op('scalarField',compute)+';').join('\n')}
 ${bodyText}\n${footer}\n}${publicFactory}
 `;
   return {diagnostics,...(diagnostics.length?{}:{source:output}),runtimeExports:Object.freeze([...exported.keys()]),sourceValueContext:{name:contextName,bindings:providers}};
