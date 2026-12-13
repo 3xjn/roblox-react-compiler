@@ -73,6 +73,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const imports=new Map<ts.Symbol,string>(),cells=new Map<ts.Symbol,Cell>(),declarations=new Map<ts.Declaration,Cell>();
   const exported=new Map<string,string>(),nativeTypes=new Map<string,{module:string;name:string;alias:string}>();
   const numericKernels=new Map<ts.FunctionDeclaration,{name:string;source:string;arity:number}>();
+  const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
   const nativeType=(type:ValueTypeBinding)=>{
@@ -633,6 +634,24 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return iife(lines,array);
     }
     if(ts.isObjectLiteralExpression(node)){
+      // Hoist only the insertion order. Each evaluation still allocates a
+      // distinct native table and evaluates every initializer in source order.
+      const entries:readonly ts.ObjectLiteralElementLike[]=node.properties;
+      if(entries.length>0&&entries.every((item):item is ts.PropertyAssignment|ts.ShorthandPropertyAssignment=>
+        (ts.isPropertyAssignment(item)||ts.isShorthandPropertyAssignment(item))
+        &&(ts.isIdentifier(item.name)||ts.isStringLiteral(item.name))&&item.name.text!=='__proto__')){
+        const keys=entries.map(item=>(item.name as ts.Identifier|ts.StringLiteral).text);
+        if(new Set(keys).size===keys.length){
+          const signature=quote(keys),index=shapes.get(signature)??shapes.size;
+          shapes.set(signature,index);
+          const fields=entries.map((item,i)=>{
+            const key=quote(keys[i]);
+            const value=ts.isShorthandPropertyAssignment(item)?id(item.name,context):namedExpression(item.initializer,context,key);
+            return `[${key}]: ${value}`;
+          });
+          return `${shapeTable}[${index}]({${fields.join(', ')}})`;
+        }
+      }
       const object=fresh('__jsObject'),lines=[`const ${object}: unknown = ${op('object')};`];
       for(const item of node.properties){
         if(ts.isSpreadAssignment(item)){lines.push(`${op('spreadObject',object,expression(item.expression,context))};`);continue;}
@@ -857,6 +876,7 @@ ${runtimeShape}export function ${factory}(${dependencies}: Dependencies): ${runt
 export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
+${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
 ${bodyText}\n${footer}\n}${publicFactory}
 `;
   return {diagnostics,...(diagnostics.length?{}:{source:output}),runtimeExports:Object.freeze([...exported.keys()]),sourceValueContext:{name:contextName,bindings:providers}};

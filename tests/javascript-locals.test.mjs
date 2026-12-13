@@ -19,6 +19,15 @@ test('argument packets and immutable local props compile to direct reads', () =>
   assert.match(code, /\.objectRest\(/);
 });
 
+test('static object literals share key metadata and keep evaluated values separate', () => {
+  const output=lower('function f(x){const a={x, ok:false};return {x:a,ok:x()}}');
+  assert.equal(output.match(/\.literalShape\(/g)?.length,1);
+  assert.equal(output.match(/__literalShapes\[0\]\(/g)?.length,2);
+  for(const literal of ['{...x}', '{[x]:1}', '{a:1,a:2}', '{__proto__:x}', '{get x(){return 1}}']){
+    assert.doesNotMatch(lower('function f(x){return '+literal+'}'),/\.literalShape\(/);
+  }
+});
+
 test('branch lowering preserves short-circuiting and operand values', () => {
   const code=lower('function f(a,b){if(a.x===b && !a.y)return a||b;return b(a).x}');
   assert.match(code,/if \(\(.*\.strictEqual\(.*\.get\(.*"x"\).* && \(!.*\.truthy\(/);
