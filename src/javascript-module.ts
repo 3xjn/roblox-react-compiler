@@ -730,6 +730,28 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const output:string[]=[],kind=declarationKind(list);
     for(const item of list.declarations){
       if(kind==='var'&&!item.initializer)continue;
+      // Preserve receiver and property lookup order. The provider verifies
+      // the actual callable identity after evaluating arguments, so aliases
+      // work and a replacement function still uses the iterator protocol.
+      const init=item.initializer;
+      if(ts.isArrayBindingPattern(item.name)&&item.name.elements.length===2&&fixedPattern(item.name)
+        &&init&&ts.isCallExpression(init)&&!ts.isOptionalChain(init)&&!init.arguments.some(ts.isSpreadElement)
+        &&(ts.isIdentifier(init.expression)||(ts.isPropertyAccessExpression(init.expression)
+          &&ts.isIdentifier(init.expression.expression)&&ts.isIdentifier(init.expression.name)))){
+        const callee=init.expression;
+        let receiver='undefined',fn:string;
+        if(ts.isPropertyAccessExpression(callee)){
+          receiver=fresh('__jsPairReceiver');
+          output.push(`const ${receiver}: unknown = ${expression(callee.expression,context)};`);
+          fn=op('get',receiver,quote(callee.name.text));
+        }else fn=expression(callee,context);
+        const target=fresh('__jsPairTarget');
+        output.push(`const ${target}: unknown = ${fn};`);
+        const locals=item.name.elements.map(element=>cellAt((element as ts.BindingElement).name as ts.Identifier)!.name);
+        const args=init.arguments.map(arg=>expression(arg,context));
+        output.push(`const [${locals.join(', ')}] = ${op('callPair',target,receiver,String(args.length),...args)};`);
+        continue;
+      }
       bind(item.name,item.initializer?expression(item.initializer,context):'undefined',output,context,kind!=='var');
     }
     return output.join('\n');

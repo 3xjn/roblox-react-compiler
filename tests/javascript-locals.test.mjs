@@ -33,7 +33,13 @@ test('exclusive switch arms avoid exception handlers and test cases before defau
 
 test('fixed local tuples use native returns only with unobservable initialization order', () => {
   const code=lower('function f(hook){ const [value,setValue]=hook(); return ()=>setValue(value) }');
-  assert.match(code,/const \[\w+, \w+\] = \w+\.unpackFixed\(\w+, 2\)/);
+  assert.match(code,/const \[\w+, \w+\] = \w+\.callPair\(\w+, undefined, 0\)/);
+  const method=lower('function f(x,g){const [a,b]=x.hook(g()); return b(a)}');
+  assert.match(method,/\.get\((\w+), "hook"\)[\s\S]*\.callPair\(\w+, \1, 1, /);
+  assert.match(lower('function f(x){const [a,b]=x;return b(a)}'),/\.unpackFixed\(\w+, 2\)/);
+  for(const call of ['x?.hook()', 'x.hook(...x)', 'x[g()]()']){
+    assert.doesNotMatch(lower('function f(x,g){const [a,b]='+call+';return b(a)}'),/\.callPair\(/);
+  }
   assert.doesNotMatch(code,/\.iterator\(|\.binding\("const"/);
   for (const body of [
     'const [x,y=x]=a;', 'const [x,...y]=a;', 'const [x,,y]=a;',
@@ -43,7 +49,7 @@ test('fixed local tuples use native returns only with unobservable initializatio
     'const [x,{y}]=a;', 'let [x,y]=a;'
   ]) {
     const checked=lower('function f(a){'+body+'}');
-    assert.doesNotMatch(checked,/\.unpackFixed\(/,body);
+    assert.doesNotMatch(checked,/\.(unpackFixed|callPair)\(/,body);
     assert.match(checked,/\.iterator\(/,body);
   }
 });
