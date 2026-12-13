@@ -32,7 +32,12 @@ test('fixed slots preserve argument observation and spread fallback', () => {
   assert.match(output, /"rest", 0, "ordinary"\)/);
   assert.match(output, /"outer", 0, "ordinary"\)/);
   assert.match(output, /\.callSlots\(/);
-  assert.match(output, /\.call\(/);
+  assert.match(output, /\.restArguments\(\w+, 0\)/);
+  assert.match(output, /\.callSpread\(/);
+  const mixed=lower('function f(obj,x,...xs){return obj.fn?.(x,...xs)}');
+  assert.match(mixed,/\.restArguments\(\w+, 2\)/);
+  assert.match(mixed,/\.arraySpread\(/);
+  assert.match(mixed,/\.call\(/);
 });
 
 test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {

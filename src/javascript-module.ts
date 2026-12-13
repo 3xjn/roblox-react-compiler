@@ -300,6 +300,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     };
     const base=flatten(node);
     const call=(fn:string,receiver:string,args:readonly ts.Expression[])=>{
+      if(provider===operations&&args.length===1&&ts.isSpreadElement(args[0]!))
+        return op('callSpread',fn,receiver,expression(args[0]!.expression,context));
       if(args.some(ts.isSpreadElement))return op('call',fn,receiver,packet(args,context));
       const array=args[1];
       // Preserve argument evaluation order and explicit undefined slots.
@@ -388,7 +390,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       &&!node.parameters.some(p=>p.dotDotDotToken)?node.parameters.map(()=>fresh('__jsSlot')):undefined;
     node.parameters.forEach((parameter,index)=>{
       const value=parameter.dotDotDotToken
-        ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):slots?.[index]??`${args}[${index}]`;
+        ?op('restArguments',args,String(index)):slots?.[index]??`${args}[${index}]`;
       bind(parameter.name,value,parameterInit,context,true,parameter.initializer);
     });
     const outerProvider=provider;
