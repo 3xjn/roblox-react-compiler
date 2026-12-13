@@ -340,10 +340,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     // iterator value. Defaults run after that read and before PutValue.
     output.push(`${reference(target,context,(_get,set)=>set(value()))};`);
   }
-  function logical(operator:string,left:string,right:()=>string):string {
-    const value=fresh('__jsLeft');
-    return iife([`const ${value}: unknown = ${left};`],operator==='&&'?`${op('truthy',value)} ? ${right()} : ${value}`
-      :operator==='||'?`${op('truthy',value)} ? ${value} : ${right()}`:`${value} === undefined || ${value} === ${nulls}.value ? ${right()} : ${value}`);
+  function logical(operator:string,left:string,right:()=>string,local=false):string {
+    const value=local?left:fresh('__jsLeft');
+    const branch=operator==='&&'?`${op('truthy',value)} ? ${right()} : ${value}`
+      :operator==='||'?`${op('truthy',value)} ? ${value} : ${right()}`:`${value} === undefined || ${value} === ${nulls}.value ? ${right()} : ${value}`;
+    return local?`(${branch})`:iife([`const ${value}: unknown = ${left};`],branch);
   }
   function chain(node:ts.Expression,context:FunctionContext):string {
     type Step={node:ts.PropertyAccessExpression|ts.ElementAccessExpression|ts.CallExpression};
@@ -766,7 +767,13 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         return operator==='==='?same:`(!${same})`;
       }
       if(node.operatorToken.kind===ts.SyntaxKind.CommaToken)return iife([`${expression(node.left,context)};`],expression(node.right,context));
-      if(['&&','||','??'].includes(operator))return logical(operator,expression(node.left,context),()=>expression(node.right,context));
+      if(['&&','||','??'].includes(operator)){
+        // Direct slots can be read again on the short-circuit arm. Keep the
+        // snapshot for getters, assignment targets and substituted expressions.
+        const left=expression(node.left,context);
+        const cell=ts.isIdentifier(node.left)?cellAt(node.left):undefined;
+        return logical(operator,left,()=>expression(node.right,context),!!cell?.direct&&left===cell.name);
+      }
       if(node.operatorToken.kind===ts.SyntaxKind.EqualsToken&&pattern(node.left)){
         const input=fresh('__jsAssignmentValue'),lines=[`const ${input}: unknown = ${expression(node.right,context)};`];
         assign(node.left,()=>input,lines,context);return iife(lines,input);

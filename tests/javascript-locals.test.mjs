@@ -193,6 +193,27 @@ test('live field transfers retain receiver identity and fall back on dynamic ref
   assert.doesNotMatch(lower('function f(x){return x().a=x().b}'),/\.forwardField\(/);
 });
 
+test('logical slots keep the exact operand and evaluate effectful alternatives once', () => {
+  for(const operator of ['&&','||','??']){
+    const code=lower(`export function run(x,f){return x ${operator} f()}`);
+    assert.doesNotMatch(code,/\(\(\) => \{ const \w+: unknown = \w+;/);
+    const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+    const exports={};
+    new Function('exports',outputText)(exports);
+    const ops={object:()=>({}),define:(o,k,v)=>o[k]=v,truthy:Boolean,
+      functionSlots:body=>(...args)=>body(undefined,undefined,...args),
+      callSlots:(fn,receiver,count,...args)=>fn.apply(receiver,args)};
+    const {run}=exports.create({__javascriptValues:{ops,nulls:{value:null}}});
+    for(const x of [undefined,null,false,0,-0,NaN,'',true,1,'x',{}]){
+      let calls=0;
+      const shouldCall=operator==='&&'?!!x:operator==='||'?!x:x==null;
+      assert.equal(run(x,()=>{calls++;return 42}),shouldCall?42:x);
+      assert.equal(calls,Number(shouldCall));
+    }
+    assert.match(lower(`function f(x,y){return x.value ${operator} y}`),/const \w+: unknown = \w+\.get\(/);
+  }
+});
+
 test('captured method arguments perform lookup before a temporal dead zone error', () => {
   const code=lower('export function run(host){function call(){return host.read(token)} const token=call();return token}');
   assert.match(code,/!== \w+ \? \w+\.callField\(/);
