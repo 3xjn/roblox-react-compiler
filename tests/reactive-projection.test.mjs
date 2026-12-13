@@ -12,6 +12,15 @@ function lower(source) {
   return result.source;
 }
 
+test('fixed slots preserve argument observation and spread fallback', () => {
+  const output=lower('function fixed(a,b){return b} function rest(...a){return a} function outer(){return ()=>arguments.length} fixed(1,undefined);fixed(...rest(1))');
+  assert.match(output, /"fixed", 2, "ordinary", undefined, undefined, true/);
+  assert.match(output, /"rest", 0, "ordinary"\)/);
+  assert.match(output, /"outer", 0, "ordinary"\)/);
+  assert.match(output, /\.callPositional\(/);
+  assert.match(output, /\.call\(/);
+});
+
 test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {
   const output = lower('export function ratio(x,lo,hi) {return (x-lo)*100/(hi-lo)}');
   assert.match(output, /"ordinary", "nnn", \(values: readonly unknown\[\]\): number =>/);

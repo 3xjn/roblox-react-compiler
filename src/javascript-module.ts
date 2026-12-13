@@ -273,7 +273,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       const item=step.node;
       if(item.questionDotToken)lines.push(`if (${current} === undefined || ${current} === ${nulls}.value) return undefined;`);
       if(ts.isCallExpression(item)){
-        lines.push(`${current} = ${op('call',current,receiver,packet(item.arguments,context))};`,`${receiver} = undefined;`);
+        const args=item.arguments;
+        const invoke=args.some(ts.isSpreadElement)
+          ?op('call',current,receiver,packet(args,context))
+          :op('callPositional',current,receiver,`[${args.map(arg=>expression(arg,context)).join(', ')}]`,String(args.length));
+        lines.push(`${current} = ${invoke};`,`${receiver} = undefined;`);
       }else{
         const key=ts.isPropertyAccessExpression(item)?quote(item.name.text):expression(item.argumentExpression,context);
         lines.push(`${receiver} = ${current};`,`${current} = ${op('get',current,key)};`);
@@ -349,6 +353,12 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(constructor)return callback;
     const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
     const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
+    // A rest parameter or arguments (including lexical arrow reads) observes
+    // the logical argument array. Other functions only read fixed slots.
+    if(!asynchronous&&!readsArguments&&!node.parameters.some(p=>p.dotDotDotToken)){
+      if(!plan)extra.push('undefined','undefined');
+      extra.push('true');
+    }
     const value=op(asynchronous?'asyncFunctionValue':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
     if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,value)};`],op('read',privateCell.name));
     return value;
