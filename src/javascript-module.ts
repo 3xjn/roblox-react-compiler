@@ -375,6 +375,18 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       }
       return op('callSlots',fn,receiver,String(args.length),...args.map(arg=>expression(arg,context)));
     };
+    // Only inert arguments may cross the property lookup. A getter can
+    // reenter the caller, replace a mutable local or throw before arguments.
+    if(provider===operations && steps.length===2 && ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) && !node.questionDotToken &&
+      !node.expression.questionDotToken && node.arguments.every(arg=>
+        ts.isNumericLiteral(arg) || ts.isStringLiteral(arg) ||
+        arg.kind===ts.SyntaxKind.NullKeyword || arg.kind===ts.SyntaxKind.TrueKeyword ||
+        arg.kind===ts.SyntaxKind.FalseKeyword ||
+        (ts.isIdentifier(arg) && cellAt(arg)?.direct && !replacements.has(symbolAt(arg)!)))){
+      return op('callField',expression(base,context),quote(node.expression.name.text),
+        String(node.arguments.length),...node.arguments.map(arg=>expression(arg,context)));
+    }
     // Straight-line reads and free calls need no synthetic closure. Method
     // calls still capture the receiver before evaluating their arguments.
     if(steps.every(({node:item},i)=>!item.questionDotToken&&(!ts.isCallExpression(item)||i===0))){

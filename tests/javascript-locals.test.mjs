@@ -165,6 +165,16 @@ test('method-bearing records reuse only the key order, including before spreads'
   }
 });
 
+test('field calls only move inert operands across method lookup', () => {
+  const fast=lower('function f(r,x){r.run();return r.read(x,null,false,1,"ok")}');
+  assert.match(fast,/\.callField\(\w+, "run", 0\)/);
+  assert.match(fast,/\.callField\(\w+, "read", 5,/);
+  for(const body of ['r.read(x())','r.read(x.y)','r.read(...x)','r?.read(x)','r.read?.(x)',
+    'r[x](1)','let a=x;a=2;r.read(a)','function g(){return r.read(y)}g();const y=3']){
+    assert.doesNotMatch(lower('function f(r,x){'+body+'}'),/\.callField\(\w+, "read"/);
+  }
+});
+
 test('branch lowering preserves short-circuiting and operand values', () => {
   const code=lower('function f(a,b){if(a.x===b && !a.y)return a||b;return b(a).x}');
   assert.match(code,/if \(\(.*\.strictEqual\(.*\.get\(.*"x"\).* && \(!.*\.truthy\(/);
