@@ -1007,9 +1007,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   }
   // A stable receiver and direct locals allow the first indexed read of
   // each iteration to travel beside the key as a native multiple return.
-  // Keep tracing providers on the explicit operations they observe.
+  // A tracing provider observes the entry stream itself. Keep predicate
+  // calls explicit there so that custom effects cannot be hidden.
   function entryLoop(node:ts.ForInStatement,context:FunctionContext):string|undefined {
-    if(provider!==operations || !ts.isIdentifier(node.expression) || !cellAt(node.expression)?.direct ||
+    if(!ts.isIdentifier(node.expression) || !cellAt(node.expression)?.direct ||
       replacements.has(symbolAt(node.expression)!) ||
       !ts.isVariableDeclarationList(node.initializer) || declarationKind(node.initializer)!=='const' ||
       !ts.isBlock(node.statement))return;
@@ -1029,7 +1030,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const args=[expression(node.expression,context)];
     let statements=tail;
     const branch=tail[0];
-    if(tail.length===1&&branch&&ts.isIfStatement(branch)&&!branch.elseStatement&&ts.isCallExpression(branch.expression)){
+    if(provider===operations&&tail.length===1&&branch&&ts.isIfStatement(branch)&&!branch.elseStatement&&ts.isCallExpression(branch.expression)){
       const call=branch.expression,[a,b]=call.arguments;
       const fn=ts.isIdentifier(call.expression)?symbolAt(call.expression):undefined;
       const target=fn?.valueDeclaration;

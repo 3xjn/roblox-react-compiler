@@ -26,6 +26,19 @@ test('closed record builders trace reads and reject captured or escaping work', 
   }
 });
 
+test('record builder iteration projects each value at its own iteration step', () => {
+  const build=body=>lower('function make(a,b){const out={};for(const k in a){'+body+'}return out}');
+  const fused=build('const v=a[k];if(v)out[k]=v;');
+  assert.match(fused,/\.recordBuilder\(/);
+  assert.match(fused,/\.readEntries\(/);
+  assert.doesNotMatch(fused,/\.keys\(/);
+  for (const body of ['const v=b[k];out[k]=v;', 'b[k]();const v=a[k];out[k]=v;']) {
+    const code=build(body);
+    assert.match(code,/\.recordBuilder\(/);
+    assert.doesNotMatch(code,/\.readEntries\(/);
+  }
+});
+
 test('fixed slots preserve argument observation and spread fallback', () => {
   const output=lower('function fixed(a,b){return b} function rest(...a){return a} function outer(){return ()=>arguments.length} fixed(1,undefined);fixed(...rest(1))');
   assert.match(output, /"fixed", 2, "ordinary"\)/);
