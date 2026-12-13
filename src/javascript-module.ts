@@ -101,6 +101,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   // initialization. Keep checked cells for mutation, TDZ and hoisted reads.
   const checked = new Set<ts.Symbol>();
   const markTarget=(node:ts.Node):void=>{
+    // A property write mutates the object, not the receiver or key bindings.
+    // inspect still visits the expressions for nested writes such as a[i++].
+    if(ts.isPropertyAccessExpression(node)||ts.isElementAccessExpression(node))return;
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
       if(symbol)checked.add(symbol);
@@ -111,7 +114,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       &&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)markTarget(node.left);
     if((ts.isPrefixUnaryExpression(node)||ts.isPostfixUnaryExpression(node))
       &&(node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken))markTarget(node.operand);
-    if(ts.isForOfStatement(node)||ts.isForInStatement(node))markTarget(node.initializer);
+    if((ts.isForOfStatement(node)||ts.isForInStatement(node))&&!ts.isVariableDeclarationList(node.initializer))markTarget(node.initializer);
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
       const binding=symbol?.valueDeclaration;
@@ -120,6 +123,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       if(symbol&&binding&&decl&&ts.isVariableDeclaration(decl)
         &&(ts.isBindingElement(binding)?binding.name:decl.name)!==node){
         if(node.pos<decl.end)checked.add(symbol);
+        const loop=decl.parent.parent;
+        if((ts.isForInStatement(loop)||ts.isForOfStatement(loop))&&node.pos<loop.expression.end)checked.add(symbol);
         // Function declarations can run before their textual position.
         for(let parent=node.parent;parent&&parent!==decl.parent.parent.parent;parent=parent.parent){
           if(ts.isFunctionDeclaration(parent)){checked.add(symbol);break;}
@@ -137,6 +142,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
       ?binding.parent.parent:binding;
     if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer);
+    if(ts.isVariableDeclaration(decl)&&ts.isIdentifier(decl.name)&&ts.isVariableDeclarationList(decl.parent)
+      &&(ts.isForInStatement(decl.parent.parent)||ts.isForOfStatement(decl.parent.parent)))
+      return declarationKind(decl.parent)==='const';
     if(!ts.isVariableDeclaration(decl)||!ts.isVariableDeclarationList(decl.parent)
       ||!ts.isVariableStatement(decl.parent.parent)||!ts.isBlock(decl.parent.parent.parent))return false;
     return declarationKind(decl.parent)==='const'&&!!decl.initializer;
@@ -258,6 +266,14 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       :operator==='||'?`${op('truthy',value)} ? ${value} : ${right()}`:`${value} === undefined || ${value} === ${nulls}.value ? ${right()} : ${value}`);
   }
   function chain(node:ts.Expression,context:FunctionContext):string {
+    // Plain reads and free calls have no receiver or short-circuit state to
+    // carry. Leave optional chains and member calls on the reference path.
+    if(!ts.isOptionalChain(node)){
+      if(ts.isPropertyAccessExpression(node))return op('get',expression(node.expression,context),quote(node.name.text));
+      if(ts.isElementAccessExpression(node))return op('get',expression(node.expression,context),expression(node.argumentExpression,context));
+      if(ts.isCallExpression(node)&&ts.isIdentifier(node.expression))
+        return op('call',id(node.expression,context),'undefined',packet(node.arguments,context));
+    }
     type Step={node:ts.PropertyAccessExpression|ts.ElementAccessExpression|ts.CallExpression};
     const steps:Step[]=[];
     const flatten=(current:ts.Expression):ts.Expression=>{

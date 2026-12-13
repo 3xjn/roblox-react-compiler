@@ -19,6 +19,16 @@ test('argument packets and immutable local props compile to direct reads', () =>
   assert.match(code, /\.objectRest\(/);
 });
 
+test('plain reads, free calls and property writes avoid redundant reference state', () => {
+  const code = lower('export function use(obj, f) { const out = {}; for (const k in obj) out[k] = f(obj[k]); return out.value; }');
+  assert.doesNotMatch(code, /\.binding\("\w+", "(obj|out|k|f)"\)/);
+  assert.match(code, /\.call\(\w+, undefined, /);
+  const optional = lower('export function read(obj) { return obj?.nested.name; }');
+  assert.match(optional, /return undefined;/);
+  const mutated = lower('export function set(obj, i) { obj[i++] = 1; return i; }');
+  assert.match(mutated, /\.binding\("let", "i"\)/);
+});
+
 test('temporal dead zones, mutations, hoisted reads and module bindings retain checked storage', () => {
   for (const [body, name] of [
     ['export const outer = 1;', 'outer'],
