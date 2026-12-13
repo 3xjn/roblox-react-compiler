@@ -12,6 +12,17 @@ function lower(code) {
   return result.source;
 }
 
+test('template substitutions use ordered string conversion including traced keys', () => {
+  const code=lower('function f(x,y){return `(${x})${y()}%`}');
+  assert.match(code,/"\(" \+ \w+\.string\(__t\w+\) \+ "\)" \+ \w+\.string\(\w+\.callSlots\(.*\)\) \+ "%"/);
+  assert.doesNotMatch(code,/\.binary\("\+"/);
+  assert.match(lower('function f(x){return `${x}`}'),/return \(\w+\.string\(__t\w+\)\)/);
+  const traced=lower('function f(a,b){const out={};for(const k in a){out[`data-${k}`]=a[k]}return out}');
+  assert.match(traced,/\.recordBuilder\(/);
+  assert.match(traced,/"data-" \+ \w+\.string\(/);
+  assert.match(lower('function f(x){return ""+x}'),/\.binary\("\+"/);
+});
+
 test('entry loops read values lazily and only hoist stable projected guards', () => {
   const filter='function choose(k,v){return k.charCodeAt(0)===97 && typeof v==="number"}';
   const body='function f(x,emit){for(const k in x){const v=x[k];if(choose(k,v)){emit(()=>[k,v])}}}';

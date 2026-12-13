@@ -820,9 +820,15 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return iife(lines,object);
     }
     if(ts.isTemplateExpression(node)){
-      let value=quote(node.head.text);
-      for(const span of node.templateSpans)value=op('binary',quote('+'),op('binary',quote('+'),value,expression(span.expression,context)),quote(span.literal.text));
-      return value;
+      // Each substitution must finish ToString before the next expression
+      // runs. Only concatenate native strings, never use JS addition's
+      // default primitive hint for a template operand.
+      const parts:string[]=node.head.text?[quote(node.head.text)]:[];
+      for(const span of node.templateSpans){
+        parts.push(op('string',expression(span.expression,context)));
+        if(span.literal.text)parts.push(quote(span.literal.text));
+      }
+      return '('+parts.join(' + ')+')';
     }
     if(ts.isNewExpression(node))return op('construct',expression(node.expression,context),packet(node.arguments??[],context));
     report(node,`Unsupported JavaScript expression ${ts.SyntaxKind[node.kind]}.`);return 'undefined';
