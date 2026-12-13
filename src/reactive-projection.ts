@@ -1,5 +1,63 @@
 import ts from 'typescript';
 
+// Closed scalar mappers may select a module constant or build one data
+// property. The runtime guards the namespace, String ABI and returned data.
+export function mappingPlan(node:ts.SignatureDeclaration,checker:ts.TypeChecker) {
+  if(!ts.isArrowFunction(node)&&!ts.isMethodDeclaration(node)&&!ts.isFunctionExpression(node))return;
+  const param=node.parameters[0];
+  if(!node.body||node.parameters.length!==1||!param||!ts.isIdentifier(param.name)||
+    param.initializer||param.dotDotDotToken||node.asteriskToken||
+    node.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword))return;
+  const symbol=checker.getSymbolAtLocation(param.name);
+  if(!symbol)return;
+  const input=(n:ts.Node)=>ts.isIdentifier(n)&&checker.getSymbolAtLocation(n)===symbol;
+  let namespace:string|undefined,key:string|undefined,convert=false,record=false;
+  function result(n:ts.Expression|undefined):boolean {
+    if(!n)return false;
+    if(ts.isParenthesizedExpression(n))return result(n.expression);
+    if(n.kind===ts.SyntaxKind.NullKeyword)return true;
+    if(ts.isIdentifier(n)){
+      const d=checker.getSymbolAtLocation(n)?.valueDeclaration;
+      if(!d||!ts.isVariableDeclaration(d)||!ts.isVariableDeclarationList(d.parent)||
+        !(d.parent.flags&ts.NodeFlags.Const)||!ts.isVariableStatement(d.parent.parent)||
+        !ts.isSourceFile(d.parent.parent.parent)||!d.initializer||!ts.isObjectLiteralExpression(d.initializer))return false;
+      record=true;
+      return true;
+    }
+    if(!ts.isObjectLiteralExpression(n)||n.properties.length!==1)return false;
+    const item=n.properties[0]!;
+    if(!ts.isPropertyAssignment(item))return false;
+    if(ts.isComputedPropertyName(item.name)){
+      const read=item.name.expression;
+      if(!ts.isPropertyAccessExpression(read)||!ts.isIdentifier(read.expression)||ts.isOptionalChain(read)||
+        !checker.getSymbolAtLocation(read.expression)?.declarations?.some(ts.isNamespaceImport))return false;
+      if(namespace&&(namespace!==read.expression.text||key!==read.name.text))return false;
+      namespace=read.expression.text;key=read.name.text;
+    }else if(!ts.isIdentifier(item.name)||item.name.text==='__proto__')return false;
+    const v=item.initializer;
+    if(ts.isCallExpression(v)&&!ts.isOptionalChain(v)&&ts.isIdentifier(v.expression)&&v.expression.text==='String'&&
+      !checker.getSymbolAtLocation(v.expression)&&v.arguments.length===1&&input(v.arguments[0]!))convert=true;
+    else if(!ts.isStringLiteral(v)&&!input(v))return false;
+    record=true;
+    return true;
+  }
+  function returns(s:ts.Statement):boolean {
+    if(ts.isBlock(s))return s.statements.length===1&&returns(s.statements[0]!);
+    return ts.isReturnStatement(s)&&result(s.expression);
+  }
+  if(ts.isBlock(node.body)){
+    const statements=node.body.statements;
+    if(!statements.length||!returns(statements.at(-1)!))return;
+    for(const stmt of statements.slice(0,-1)){
+      if(!ts.isIfStatement(stmt)||stmt.elseStatement||!returns(stmt.thenStatement))return;
+      const test=stmt.expression;
+      if(!input(test)&&!(ts.isBinaryExpression(test)&&input(test.left)&&
+        test.operatorToken.kind===ts.SyntaxKind.EqualsEqualsEqualsToken&&ts.isStringLiteral(test.right)))return;
+    }
+  }else if(!result(node.body))return;
+  return record?{namespace,key,convert}:undefined;
+}
+
 // Candidate discovery only. The runtime must also prove that the executed
 // path read plain data, called pure operations and wrote only a fresh record.
 export function recordProjection(node:ts.FunctionDeclaration,checker:ts.TypeChecker):boolean {

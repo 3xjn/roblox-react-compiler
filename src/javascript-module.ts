@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import {projection,recordProjection,nullReturn} from './reactive-projection.ts';
+import {projection,recordProjection,nullReturn,mappingPlan} from './reactive-projection.ts';
 import {recordKernel} from './record-kernel.ts';
 import {forwarding,selectionUse} from './context-flow.ts';
 import {moduleBindingStability} from './module-stability.ts';
@@ -250,7 +250,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const global=globals.get(node.text);
     if(global){
       const value=dependency(global.name,global.valueType);
-      return provider===operations?value:op('untracked',value);
+      return provider===operations?value:op('untracked',value,dependencies);
     }
     report(node,`No shared native owner for JavaScript global ${node.text}.`,'javascript-global');return 'undefined';
   }
@@ -576,7 +576,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     const value=op(asynchronous?'asyncFunctionValue':slots?'functionSlots':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
     const guard=slots?nullReturn(node,checker):undefined;
-    const guarded=guard?op('nullReturn',value,quote(guard)):value;
+    const mapping=slots&&!guard&&provider===operations?mappingPlan(node,checker):undefined;
+    const guarded=guard?op('nullReturn',value,quote(guard)):mapping?
+      op('dataMapping',value,dependencies,quote(mapping.namespace??''),quote(mapping.key??''),String(mapping.convert)):value;
     const result=flow?op('forwarding',guarded,quote(flow.slots)):guarded;
     if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,result)};`],op('read',privateCell.name));
     return result;

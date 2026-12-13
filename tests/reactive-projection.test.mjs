@@ -3,15 +3,31 @@ import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { compileJavaScriptModule } from '../dist/javascript-module.js';
 
-function lower(source) {
+function lower(source,globals=[],bindings=[]) {
   const result = compileJavaScriptModule(source, {
-    filename: 'projection.js', strict: true, globals: [], bindings: [],
+    filename: 'projection.js', strict: true, globals, bindings,
     operations: {name:'ops', valueType:{module:'runtime', name:'Operations'}},
     nulls: {name:'nulls', valueType:{module:'runtime', name:'Nulls'}},
   });
   assert.deepEqual(result.diagnostics, []);
   return result.source;
 }
+
+test('data mapping proofs require closed branches and stable return bindings', () => {
+  const source=(body,bind='const')=>lower(bind+' values={x:""}; const callbacks={f(x){'+body+'}};');
+  assert.match(source('if(x)return values;return null;'),/\.dataMapping\(/);
+  assert.match(source('return {value:x};'),/\.dataMapping\(/);
+  const valueType={module:'runtime',name:'Value'};
+  const computed=prefix=>lower('import * as keys from "keys";'+prefix+'const f=x=>({[keys.code]:String(x)});',
+    [{name:'String',valueType}],[{module:'keys',name:'*',valueType}]);
+  assert.match(computed(''),/\.dataMapping\(.*[\s\S]*"keys", "code", true\)/);
+  assert.doesNotMatch(computed('function String(x){return x;}'),/\.dataMapping\(/);
+  assert.doesNotMatch(source('return values;','let'),/\.dataMapping\(/);
+  for(const body of ['x();return values;', 'if(x.y)return values;return null;', 'return {value:x.y};',
+    'return {value:x()};','return {[x]:x};','if(x)return values;return x();']){
+    assert.doesNotMatch(source(body),/\.dataMapping\(/,body);
+  }
+});
 
 test('closed record builders trace reads and reject captured or escaping work', () => {
   const build=body=>lower('let outside=1; function f(a,b){const out={};for(const k in a){'+body+'}return out}');
