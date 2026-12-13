@@ -3,15 +3,33 @@ import test from 'node:test';
 import ts from 'typescript';
 import {compileJavaScriptModule} from '../dist/javascript-module.js';
 
-function lower(code) {
+function lower(code,bindings=[]) {
   const result = compileJavaScriptModule(code, {
-    filename: 'local.js', strict: true, globals: [], bindings: [],
+    filename: 'local.js', strict: true, globals: [], bindings,
     operations: {name:'ops', valueType:{module:'runtime', name:'Operations'}},
     nulls: {name:'nulls', valueType:{module:'runtime', name:'Nulls'}},
   });
   assert.deepEqual(result.diagnostics, []);
   return result.source;
 }
+
+test('only transparent context readers and bounded destructures get subscriptions',()=>{
+  const reader='export function useData(){const data=R.useContext(C);if(data===undefined){throw 1}return data}';
+  const prefix='const R={},C={};';
+  const code=lower(prefix+reader);
+  assert.match(code,/\.linkContext\(/);
+  assert.match(code,/\.contextValue\(/);
+  for(const rejected of [prefix.replace('const','let')+reader,prefix+reader.replace('throw 1','return C'),
+    prefix+reader.replace('return data','return data.value'),prefix+reader.replace('===','!=='),
+    prefix+reader.replace('useData()','useData(arg)'),prefix+reader.replace('C);','C);R.log();')])
+    assert.doesNotMatch(lower(rejected),/\.(linkContext|contextValue)\(/);
+  const bindings=[{module:'dep',name:'read',valueType:{module:'runtime',name:'Reader'}}];
+  const consume=(pattern,call='read()')=>lower('import {read} from "dep"; export function test(){const '+pattern+'='+call+'; return a}',bindings);
+  assert.match(consume('{z:a,b,c:b2}'),/\.contextSelection\(.*\["b","c","z"\]\)/);
+  assert.doesNotMatch(consume('{a,...rest}'),/contextSelection/);
+  assert.doesNotMatch(consume('{["x"]:a}'),/contextSelection/);
+  assert.doesNotMatch(consume('{a}','read(1)'),/contextSelection/);
+});
 
 test('template substitutions use ordered string conversion including traced keys', () => {
   const code=lower('function f(x,y){return `(${x})${y()}%`}');

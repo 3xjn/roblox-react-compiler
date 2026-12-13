@@ -83,6 +83,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
   const computedShapes:number[]=[],computedTable=fresh('__computedShapes');
   const scalarFields=new Map<string,string>();
+  const contextCalls=new Map<ts.CallExpression,string>(),contextLinks:string[]=[];
+  const selections:string[]=[],selectionTable=fresh('__contextReads');
   const formatted=new Map<string,number>(),formatTable=fresh('__formats');
   const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
@@ -431,6 +433,42 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const ordered=iife(lines,current);
     return initializedCall?`(${[...guards].join(' && ')} ? ${initializedCall} : ${ordered})`:ordered;
   }
+  // Only a transparent context reader may be specialized. Keep the actual
+  // guard and throw in the generated body, including its original error.
+  function contextReader(fn:ts.FunctionDeclaration,slots:string[],outer:FunctionContext) {
+    if(!ts.isSourceFile(fn.parent)||!fn.name||slots.length||!fn.body)return;
+    const statements=fn.body.statements;
+    if(statements.length!==2&&statements.length!==3)return;
+    const start=statements[0]!,end=statements.at(-1)!;
+    if(!ts.isVariableStatement(start)||!(start.declarationList.flags&ts.NodeFlags.Const)||
+      start.declarationList.declarations.length!==1||!ts.isReturnStatement(end)||!end.expression)return;
+    const first=start.declarationList.declarations[0]!,call=first.initializer;
+    if(!ts.isIdentifier(first.name)||!call||!ts.isCallExpression(call)||ts.isOptionalChain(call)||
+      !ts.isPropertyAccessExpression(call.expression)||call.expression.name.text!=='useContext'||
+      !ts.isIdentifier(call.expression.expression)||call.arguments.length!==1)return;
+    const input=call.arguments[0]!;
+    if(!ts.isIdentifier(input))return;
+    const declaration=symbolAt(input)?.valueDeclaration;
+    if(!declaration||!ts.isVariableDeclaration(declaration)||!ts.isVariableDeclarationList(declaration.parent)||
+      !(declaration.parent.flags&ts.NodeFlags.Const)||!ts.isSourceFile(declaration.parent.parent.parent))return;
+    const local=symbolAt(first.name);
+    if(!local||!ts.isIdentifier(end.expression)||symbolAt(end.expression)!==local)return;
+    if(statements.length===3){
+      const guard=statements[1]!;
+      if(!ts.isIfStatement(guard)||guard.elseStatement||!ts.isBinaryExpression(guard.expression))return;
+      const {left,right,operatorToken}=guard.expression;
+      if(operatorToken.kind!==ts.SyntaxKind.EqualsEqualsEqualsToken||!ts.isIdentifier(left)||symbolAt(left)!==local||
+        !ts.isIdentifier(right)||right.text!=='undefined'||symbolAt(right)?.declarations?.length)return;
+      const body=guard.thenStatement;
+      if(!ts.isThrowStatement(body)&&!(ts.isBlock(body)&&body.statements.length===1&&ts.isThrowStatement(body.statements[0]!)))return;
+    }
+    const symbol=symbolAt(fn.name);
+    if(!symbol||symbol.declarations?.length!==1||writes.some(write=>write.symbol===symbol))return;
+    const token=fresh('__selection');
+    slots.push(token);
+    contextCalls.set(call,token);
+    contextLinks.push(op('linkContext',id(fn.name,outer),id(input,outer))+';');
+  }
   function functionValue(node:ts.FunctionDeclaration|ts.FunctionExpression|ts.ArrowFunction|ts.MethodDeclaration|ts.ConstructorDeclaration|ts.GetAccessorDeclaration|ts.SetAccessorDeclaration,outer:FunctionContext,inferredName='',constructor=false,
     inlineArrow?:(body:string,length:number,guard:ReturnType<typeof nullReturn>)=>string):string {
     if('asteriskToken'in node&&node.asteriskToken){
@@ -489,6 +527,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     });
     const outerProvider=provider;
     const trace=slots&&ts.isFunctionDeclaration(node)&&recordProjection(node,checker)?fresh('__jsTrace'):undefined;
+    if(slots&&!trace&&provider===operations&&ts.isFunctionDeclaration(node))contextReader(node,slots,outer);
     if(trace)provider=trace;
     let body:string;
     if(ts.isBlock(node.body!)){
@@ -775,6 +814,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     return `${formatTable}[${index}][${bits.join(' + ')}]`;
   }
   function expression(node:ts.Expression,context:FunctionContext):string {
+    if(ts.isCallExpression(node)&&contextCalls.has(node)){
+      const target=node.expression as ts.PropertyAccessExpression,owner=fresh('__contextOwner');
+      return iife([`const ${owner}: unknown = ${expression(target.expression,context)};`],
+        op('contextValue',owner,op('get',owner,quote('useContext')),expression(node.arguments[0]!,context),contextCalls.get(node)!));
+    }
     if(ts.isParenthesizedExpression(node)||ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)||ts.isNonNullExpression(node)||ts.isSatisfiesExpression(node))return `(${expression(node.expression,context)})`;
     if(ts.isIdentifier(node))return id(node,context);
     if(ts.isJsxElement(node)||ts.isJsxSelfClosingElement(node)||ts.isJsxFragment(node))return jsxElement(node,context);
@@ -992,6 +1036,16 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       // the actual callable identity after evaluating arguments, so aliases
       // work and a replacement function still uses the iterator protocol.
       const init=item.initializer;
+      if(provider===operations&&ts.isObjectBindingPattern(item.name)&&item.name.elements.length&&
+        init&&ts.isCallExpression(init)&&!ts.isOptionalChain(init)&&!init.arguments.length&&ts.isIdentifier(init.expression)&&
+        imports.has(symbolAt(init.expression)!)&&item.name.elements.every(e=>!e.dotDotDotToken&&
+          ts.isIdentifier(e.name)&&(!e.propertyName||ts.isIdentifier(e.propertyName)||ts.isStringLiteral(e.propertyName)))){
+        const fields=item.name.elements.map(e=>((e.propertyName??e.name) as ts.Identifier|ts.StringLiteral).text);
+        const fn=expression(init.expression,context);
+        const index=selections.push(op('contextSelection',fn,quote([...new Set(fields)].sort())))-1;
+        bind(item.name,`${selectionTable}[${index}](${fn})`,output,context,kind!=='var');
+        continue;
+      }
       if(ts.isArrayBindingPattern(item.name)&&item.name.elements.length===2&&fixedPattern(item.name)
         &&init&&ts.isCallExpression(init)&&!ts.isOptionalChain(init)&&!init.arguments.some(ts.isSpreadElement)
         &&(ts.isIdentifier(init.expression)||(ts.isPropertyAccessExpression(init.expression)
@@ -1278,12 +1332,13 @@ export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
 ${uninitialized?`const ${uninitialized} = {};`:''}
+${selections.length?`const ${selectionTable} = [${selections.join(', ')}];`:''}
 ${formatted.size?`const ${formatTable} = [${[...formatted.keys()].join(', ')}];`:''}
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
 ${computedShapes.length?`const ${computedTable} = [${computedShapes.map(count=>op('computedShape',String(count))).join(', ')}];`:''}
 ${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
 ${[...scalarFields].map(([compute,name])=>'const '+name+' = '+op('scalarField',compute)+';').join('\n')}
-${bodyText}\n${footer}\n}${publicFactory}
+${bodyText}\n${contextLinks.join('\n')}\n${footer}\n}${publicFactory}
 `;
   return {diagnostics,...(diagnostics.length?{}:{source:output}),runtimeExports:Object.freeze([...exported.keys()]),sourceValueContext:{name:contextName,bindings:providers}};
 }
