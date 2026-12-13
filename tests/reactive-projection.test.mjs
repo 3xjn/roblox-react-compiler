@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import ts from 'typescript';
 import { compileJavaScriptModule } from '../dist/javascript-module.js';
 
 function lower(source) {
@@ -38,6 +39,45 @@ test('fixed slots preserve argument observation and spread fallback', () => {
   assert.match(mixed,/\.restArguments\(\w+, 2\)/);
   assert.match(mixed,/\.arraySpread\(/);
   assert.match(mixed,/\.call\(/);
+});
+
+test('record kernels slice conditional writes and retain the coercion path', () => {
+  const source='export function make(axis,both,x,y){const out={visible:x!==undefined};'+
+    'let label=`${x??0}%`;const delta=`${(y??0)-(x??0)}%`;'+
+    'if(axis){out["first"]=label;label="other"}'+
+    'out[axis?"height":"width"]=both?delta:label;return out}';
+  const code=lower(source);
+  assert.match(code,/\.scalarInputs\(/);
+  const exports={};
+  const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  new Function('exports',outputText)(exports);
+  let differences=0;
+  const ops={
+    scalarInputs:(...args)=>args.every(x=>['boolean','number','undefined'].includes(typeof x)),
+    computedShape:n=>items=>Object.fromEntries(Array.from({length:n},(_,i)=>[items[i*2],items[i*2+1]])),
+    functionSlots:fn=>(...args)=>fn(undefined,undefined,...args),
+    literalShape:()=>obj=>obj,object:()=>({}),define:(o,k,v)=>o[k]=v,set:(o,k,v)=>o[k]=v,
+    truthy:Boolean,strictEqual:(a,b)=>a===b,key:String,string:String,
+    binary:(op,a,b)=>{assert.equal(op,'-');differences++;return a-b},
+  };
+  const {make}=exports.create({__javascriptValues:{ops,nulls:{value:null}}});
+  const expected=new Function(source.slice(7)+';return make')();
+  for(const axis of [false,true]) for(const both of [false,true]) for(const x of [0,undefined,2.5,NaN,-0]){
+    differences=0;
+    const result=make(axis,both,x,5);
+    assert.deepEqual(result,expected(axis,both,x,5));
+    assert.equal(differences,both?1:0);
+    result.visible='mutated';
+    assert.deepEqual(make(axis,both,x,5),expected(axis,both,x,5));
+  }
+  let effects=0;
+  make(false,false,1,{valueOf(){effects++;return 2}});
+  assert.equal(effects,1);
+  for(const expr of ['x()','x.value','out','this','outside','x++']){
+    const unsafe='const outside=1;function f(x){const out={};if(x){out["v"]='+expr+'}return out}';
+    assert.doesNotMatch(lower(unsafe),/\.scalarInputs\(/);
+  }
+  assert.doesNotMatch(lower(source.replace('"first"','"__proto__"')),/\.scalarInputs\(/);
 });
 
 test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {

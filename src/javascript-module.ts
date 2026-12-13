@@ -1,5 +1,6 @@
 import ts from 'typescript';
 import {projection,recordProjection,nullReturn} from './reactive-projection.ts';
+import {recordKernel} from './record-kernel.ts';
 import {moduleBindingStability} from './module-stability.ts';
 import type {Diagnostic,GlobalBinding,ValueTypeBinding} from './index.ts';
 import type {DataImportBinding} from './data-module.ts';
@@ -486,6 +487,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const params=slots?[receiver,newTarget,...slots].map(slot=>slot+': unknown').join(', ')
       :`${receiver}: unknown, ${args}: readonly unknown[]${constructor?'':`, ${newTarget}: unknown`}`;
     provider=outerProvider;
+    if(slots && !trace && provider===operations && ts.isFunctionDeclaration(node)){
+      const kernel=recordKernel(node,checker,slots,op,count=>
+        `${computedTable}[${computedShapes.push(count)-1}]`);
+      if(kernel)body=kernel+'\n'+body;
+    }
     const callback=trace?op('recordBuilder',provider,`(${trace}: typeof ${provider}, ${params}): unknown => {\n${body}\n}`):`(${params}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
     if(inlineArrow && slots && arrow)return inlineArrow(callback,length,nullReturn(node,checker));
