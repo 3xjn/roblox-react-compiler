@@ -299,9 +299,18 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return current;
     };
     const base=flatten(node);
-    const call=(fn:string,receiver:string,args:readonly ts.Expression[])=>args.some(ts.isSpreadElement)
-      ?op('call',fn,receiver,packet(args,context))
-      :op('callSlots',fn,receiver,String(args.length),...args.map(arg=>expression(arg,context)));
+    const call=(fn:string,receiver:string,args:readonly ts.Expression[])=>{
+      if(args.some(ts.isSpreadElement))return op('call',fn,receiver,packet(args,context));
+      const array=args[1];
+      // Preserve argument evaluation order and explicit undefined slots.
+      // Runtime identity, never the spelling of the callee, selects the hook.
+      if(args.length===2 && array && ts.isArrayLiteralExpression(array) &&
+        array.elements.every(item=>!ts.isOmittedExpression(item)&&!ts.isSpreadElement(item))){
+        return op('callWithArray',fn,receiver,expression(args[0]!,context),
+          `[${array.elements.map(item=>expression(item,context)).join(', ')}]`,String(array.elements.length));
+      }
+      return op('callSlots',fn,receiver,String(args.length),...args.map(arg=>expression(arg,context)));
+    };
     // Straight-line reads and free calls need no synthetic closure. Method
     // calls still capture the receiver before evaluating their arguments.
     if(steps.every(({node:item},i)=>!item.questionDotToken&&(!ts.isCallExpression(item)||i===0))){

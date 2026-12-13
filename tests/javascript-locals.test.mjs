@@ -12,6 +12,16 @@ function lower(code) {
   return result.source;
 }
 
+test('dense dependency vectors keep callee identity and sparse arrays stay observable', () => {
+  const code=lower('function f(r,h,x){r.useMemo(h,[x,undefined]); h(x,[]); r.other(h,[false])}');
+  assert.equal(code.match(/\.callWithArray\(/g)?.length,3);
+  assert.match(code,/undefined\], 2\)/);
+  assert.match(code,/\[\], 0\)/);
+  for(const args of ['x,[,x]','x,[...x]','x,x','x,[x],x','...x,[x]']){
+    assert.doesNotMatch(lower('function f(h,x){h('+args+')}'),/\.callWithArray\(/);
+  }
+});
+
 test('static record reads share plans without grouping observable initializers', () => {
   const code=lower('function f(x,y){const {a,b:c,...d}=x;const {a:e,b:g,...h}=y;return [a,c,d,e,g,h]}');
   assert.equal(code.match(/\.readPattern\(/g)?.length,1);
