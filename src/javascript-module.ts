@@ -121,7 +121,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
       const binding=symbol?.valueDeclaration;
-      const decl=binding&&ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
+      const decl=binding&&ts.isBindingElement(binding)
         ?binding.parent.parent:binding;
       if(symbol&&binding&&decl&&ts.isVariableDeclaration(decl)
         &&(ts.isBindingElement(binding)?binding.name:decl.name)!==node){
@@ -137,11 +137,25 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     ts.forEachChild(node,inspect);
   };
   inspect(source);
+  // A fixed pattern can receive native multiple results only when no
+  // iterator callback can observe a partially initialized declaration.
+  // One escaping/assigned binding keeps the whole iterator scope intact.
+  function fixedPattern(pattern:ts.ArrayBindingPattern):boolean {
+    const decl=pattern.parent;
+    if(!ts.isVariableDeclaration(decl)||!decl.initializer||!ts.isVariableDeclarationList(decl.parent)
+      ||!ts.isVariableStatement(decl.parent.parent)||!ts.isBlock(decl.parent.parent.parent)
+      ||declarationKind(decl.parent)!=='const'||pattern.elements.length===0||pattern.elements.length>8)return false;
+    return pattern.elements.every(item=>{
+      if(!ts.isBindingElement(item)||!ts.isIdentifier(item.name)||item.initializer||item.dotDotDotToken)return false;
+      const symbol=checker.getSymbolAtLocation(item.name);
+      return !!symbol&&symbol.declarations?.length===1&&!checked.has(symbol);
+    });
+  }
   function directLocal(name:ts.Identifier,symbol:ts.Symbol):boolean {
     if(checked.has(symbol)||symbol.declarations?.length!==1)return false;
     const binding=name.parent;
-    // An object pattern initializes in the surrounding block. Array patterns
-    // use a protected iterator scope, so their cells must outlive that scope.
+    if(ts.isBindingElement(binding)&&ts.isArrayBindingPattern(binding.parent))return fixedPattern(binding.parent);
+    // Object patterns initialize in the surrounding block.
     const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
       ?binding.parent.parent:binding;
     if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer);
@@ -469,6 +483,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         const key=fresh('__jsDestructureKey');output.push(`const ${key}: unknown = ${item.propertyName?propertyKey(item.propertyName,context):ts.isIdentifier(item.name)?quote(item.name.text):'undefined'};`);excluded.push(key);
         bind(item.name,op('get',capture,key),output,context,initialize,item.initializer);
       }
+      return;
+    }
+    if(fixedPattern(name)){
+      const locals=name.elements.map(item=>cellAt((item as ts.BindingElement).name as ts.Identifier)!.name);
+      output.push(`const [${locals.join(', ')}] = ${op('unpackFixed',capture,String(locals.length))};`);
       return;
     }
     const iterator=fresh('__jsIterator'),steps:string[]=[];output.push(`const ${iterator} = ${op('iterator',capture)};`);

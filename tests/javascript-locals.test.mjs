@@ -22,6 +22,23 @@ test('exclusive switch arms avoid exception handlers and test cases before defau
   }
 });
 
+test('fixed local tuples use native returns only with unobservable initialization order', () => {
+  const code=lower('function f(hook){ const [value,setValue]=hook(); return ()=>setValue(value) }');
+  assert.match(code,/const \[\w+, \w+\] = \w+\.unpackFixed\(\w+, 2\)/);
+  assert.doesNotMatch(code,/\.iterator\(|\.binding\("const"/);
+  for (const body of [
+    'const [x,y=x]=a;', 'const [x,...y]=a;', 'const [x,,y]=a;',
+    'const [x,y]=a; y=3;', 'const [x,y]=a(()=>x);',
+    'const read=()=>x; const [x,y]=a(read);',
+    'const [x,y]=a; function read(){return x}',
+    'const [x,{y}]=a;', 'let [x,y]=a;'
+  ]) {
+    const checked=lower('function f(a){'+body+'}');
+    assert.doesNotMatch(checked,/\.unpackFixed\(/,body);
+    assert.match(checked,/\.iterator\(/,body);
+  }
+});
+
 test('counted loops preserve separate cells when closures can escape', () => {
   assert.doesNotMatch(lower('function f(a){for(let i=0;i<4;i++){if(i)continue;a(i)}}'),/finally/);
   assert.match(lower('function f(a){for(let i=0;i<4;i++){a(()=>i)}}'),/finally/);
@@ -76,7 +93,7 @@ test('temporal dead zones, mutations, hoisted reads and module bindings retain c
     ['function f(a=b, b=1) { return a; }', 'b'],
     ['function f() { return read(); const x = 1; function read() { return x; } }', 'x'],
     ['function f() { const {x = x} = {}; return x; }', 'x'],
-    ['function f() { const [x] = [1]; return x; }', 'x'],
+    ['function f() { const [x = 0] = [1]; return x; }', 'x'],
     ['function f() { const get = () => x; return get(); const x = 1; }', 'x'],
   ]) assert.match(lower(body), new RegExp('\\.binding\\("\\w+", "' + name + '"\\)'), body);
 });
