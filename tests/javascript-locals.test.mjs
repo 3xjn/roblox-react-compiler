@@ -13,6 +13,17 @@ function lower(code,bindings=[]) {
   return result.source;
 }
 
+test('pairwise array tests preserve callback bindings and lazy reads',()=>{
+  const test=body=>lower('function f(a,b){return a.refs.some('+body+')}');
+  assert.match(test('(x,i)=>x!==b[i]'),/\.callIndexedTest\([\s\S]*false\)/);
+  assert.match(test('(x,i)=>x===b[i]'),/\.callIndexedTest\([\s\S]*true\)/);
+  for(const body of ['(x,i)=>x==b[i]','(x,i)=>x!==b[x]','(x,i)=>i!==b[i]',
+      '(x,i)=>x!==b.list[i]','(x,i)=>x!==x[i]','(x,i)=>x!==b?.[i]','(x=0,i)=>x!==b[i]']){
+    assert.doesNotMatch(test(body),/\.callIndexedTest\(/,body);
+  }
+  assert.doesNotMatch(lower('function f(a){const y=a.some((x,i)=>x!==b[i]);const b=[];return y}'),/\.callIndexedTest\(/);
+});
+
 test('only transparent context readers and bounded destructures get subscriptions',()=>{
   const reader='export function useData(){const data=R.useContext(C);if(data===undefined){throw 1}return data}';
   const prefix='const R={},C={};';

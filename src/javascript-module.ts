@@ -367,6 +367,27 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       if(provider===operations&&args.length===1&&ts.isSpreadElement(args[0]!))
         return op('callSpread',fn,receiver,expression(args[0]!.expression,context));
       if(args.some(ts.isSpreadElement))return op('call',fn,receiver,packet(args,context));
+      // Recognize strict pairwise tests by binding identity. Only an already
+      // initialized local can be sampled eagerly. The fallback closure keeps
+      // the original live capture for arbitrary methods and getters.
+      const visitor=args[0];
+      if(provider===operations&&args.length===1&&visitor&&ts.isArrowFunction(visitor)&&
+        !visitor.modifiers?.length&&visitor.parameters.length===2&&
+        visitor.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer&&!p.dotDotDotToken)&&
+        ts.isBinaryExpression(visitor.body)){
+        const {left,right,operatorToken}=visitor.body;
+        const equal=operatorToken.kind===ts.SyntaxKind.EqualsEqualsEqualsToken;
+        if((equal||operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken)&&
+          ts.isIdentifier(left)&&ts.isElementAccessExpression(right)&&!ts.isOptionalChain(right)&&
+          ts.isIdentifier(right.expression)&&ts.isIdentifier(right.argumentExpression)&&
+          symbolAt(left)===symbolAt(visitor.parameters[0]!.name as ts.Identifier)&&
+          symbolAt(right.argumentExpression)===symbolAt(visitor.parameters[1]!.name as ts.Identifier)&&
+          cellAt(right.expression)?.direct&&!replacements.has(symbolAt(right.expression)!)){
+          const other=expression(right.expression,context);
+          return functionValue(visitor,context,'',false,body=>
+            op('callIndexedTest',fn,receiver,body,other,String(equal)));
+        }
+      }
       const array=args[1];
       // Preserve argument evaluation order and explicit undefined slots.
       // Runtime identity, never the spelling of the callee, selects the hook.
