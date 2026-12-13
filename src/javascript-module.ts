@@ -802,6 +802,45 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     for(const end of ends)terminalBreaks.add(end);
     return true;
   }
+  // A stable receiver and direct locals allow the first indexed read of
+  // each iteration to travel beside the key as a native multiple return.
+  // Keep tracing providers on the explicit operations they observe.
+  function entryLoop(node:ts.ForInStatement,context:FunctionContext):string|undefined {
+    if(provider!==operations || !ts.isIdentifier(node.expression) || !cellAt(node.expression)?.direct ||
+      !ts.isVariableDeclarationList(node.initializer) || declarationKind(node.initializer)!=='const' ||
+      !ts.isBlock(node.statement))return;
+    const key=node.initializer.declarations[0]?.name;
+    const [head,...tail]=node.statement.statements;
+    if(!key||!ts.isIdentifier(key)||!head||!ts.isVariableStatement(head)||
+      declarationKind(head.declarationList)!=='const'||head.declarationList.declarations.length!==1)return;
+    const decl=head.declarationList.declarations[0]!, read=decl.initializer;
+    if(!ts.isIdentifier(decl.name)||!read||!ts.isElementAccessExpression(read)||read.questionDotToken||
+      !ts.isIdentifier(read.expression)||symbolAt(read.expression)!==symbolAt(node.expression)||
+      !ts.isIdentifier(read.argumentExpression)||symbolAt(read.argumentExpression)!==symbolAt(key))return;
+    const ks=symbolAt(key),vs=symbolAt(decl.name);
+    if(!ks||!vs||!directLocal(key,ks)||!directLocal(decl.name,vs))return;
+    const loop={...context,switchBreak:undefined};
+    const locals:string[]=[];
+    allocate(key,'const',locals);allocate(decl.name,'const',locals);
+    const args=[expression(node.expression,context)];
+    let statements=tail;
+    const branch=tail[0];
+    if(tail.length===1&&branch&&ts.isIfStatement(branch)&&!branch.elseStatement&&ts.isCallExpression(branch.expression)){
+      const call=branch.expression,[a,b]=call.arguments;
+      const fn=ts.isIdentifier(call.expression)?symbolAt(call.expression):undefined;
+      const target=fn?.valueDeclaration;
+      if(fn&&target&&ts.isFunctionDeclaration(target)&&fn.declarations?.length===1&&!checked.has(fn)&&
+        ts.isSourceFile(target.parent)&&!target.asteriskToken&&!target.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword)&&
+        !writes.some(w=>w.symbol===fn||w.symbol.declarations?.includes(target))&&
+        projection(target,checker)?.inputs==='st'&&!call.questionDotToken&&call.arguments.length===2&&
+        a&&ts.isIdentifier(a)&&symbolAt(a)===ks&&b&&ts.isIdentifier(b)&&symbolAt(b)===vs){
+        args.push(expression(call.expression,context));
+        statements=[branch.thenStatement];
+      }
+    }
+    const names=[cellAt(key)!.name,cellAt(decl.name)!.name];
+    return `for (const [${names.join(', ')}] of ${op('readEntries',...args)}) { ${block(statements,loop)} }`;
+  }
   function statement(node:ts.Statement,context:FunctionContext):string {
     if(ts.isBlock(node))return `{\n${block(node.statements,context)}\n}`;
     if(ts.isEmptyStatement(node)||ts.isImportDeclaration(node)||ts.isExportDeclaration(node)||ts.isInterfaceDeclaration(node)||ts.isTypeAliasDeclaration(node)||ts.isFunctionDeclaration(node))return '';
@@ -851,6 +890,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return `{ ${init} for (; ${node.condition?op('truthy',expression(node.condition,context)):'true'}; ${node.incrementor?expression(node.incrementor,context):''}) ${body(node.statement,loopContext)} }`;
     }
     if(ts.isForInStatement(node)||ts.isForOfStatement(node)){
+      if(ts.isForInStatement(node)){
+        const entries=entryLoop(node,context);
+        if(entries)return entries;
+      }
       if(ts.isForOfStatement(node)&&node.awaitModifier){report(node,'Asynchronous iteration requires an asynchronous iterator owner.');return '';}
       const value=fresh('__jsIteration'),prologue:string[]=[];
       if(ts.isVariableDeclarationList(node.initializer)){
@@ -931,6 +974,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     return [...scope(statements,context,functionScope,initial),...statements.map(item=>statement(item,context))].filter(Boolean).join('\n');
   }
   const context:FunctionContext={receiver:'undefined',strict:options.strict};
+  const writes=moduleBindingStability(source, checker).writes;
   const bodyText=block(source.statements,context,true);
   const moduleSymbol=checker.getSymbolAtLocation(source);
   const publicBindings=new Set<ts.Symbol>();
@@ -941,7 +985,6 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   }
   // The factory snapshots exports after direct module evaluation, just as
   // the graph linker does. Only deferred writes need a live reference.
-  const writes=moduleBindingStability(source, checker).writes;
   const bindingFields:string[]=[];
   for (const {identifier, symbol, deferred} of writes) {
     if (!deferred || !publicBindings.has(symbol)) continue;

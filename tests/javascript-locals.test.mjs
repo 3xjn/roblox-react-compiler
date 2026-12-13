@@ -12,6 +12,21 @@ function lower(code) {
   return result.source;
 }
 
+test('entry loops read values lazily and only hoist stable projected guards', () => {
+  const filter='function choose(k,v){return k.charCodeAt(0)===97 && typeof v==="number"}';
+  const body='function f(x,emit){for(const k in x){const v=x[k];if(choose(k,v)){emit(()=>[k,v])}}}';
+  const fast=lower(filter+body);
+  assert.match(fast,/\.readEntries\(__t\w+, .*\.read\(/);
+  assert.doesNotMatch(fast,/\.callSlots\(.*\.read\(/);
+  for(const code of [filter+';choose=()=>false;'+body,filter+body.replace('choose(k,v)','choose(v,k)'),
+    filter+body.replace('if(choose(k,v))','if(choose(k,v)) return; else')]){
+    assert.match(lower(code),/\.readEntries\(__t\w+\)/);
+  }
+  for(const loop of ['const v=y[k]','const v=x[k];x=y','const v=x[y]','const v=x[k];v=0','const v=x[k],w=v']){
+    assert.doesNotMatch(lower('function f(x,y){for(const k in x){'+loop+'}}'),/\.readEntries\(/);
+  }
+});
+
 test('dense dependency vectors keep callee identity and sparse arrays stay observable', () => {
   const code=lower('function f(r,h,x){r.useMemo(h,[x,undefined]); h(x,[]); r.other(h,[false])}');
   assert.equal(code.match(/\.callWithArray\(/g)?.length,3);
