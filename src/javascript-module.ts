@@ -80,6 +80,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const exported=new Map<string,string>(),nativeTypes=new Map<string,{module:string;name:string;alias:string}>();
   const numericKernels=new Map<ts.FunctionDeclaration,{name:string;source:string;arity:number}>();
   const shapes=new Map<string,number>(),shapeTable=fresh('__literalShapes');
+  const computedShapes:number[]=[],computedTable=fresh('__computedShapes');
   const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
   const fields=new Map<string,ValueTypeBinding>(),globals=new Map(options.globals.map(binding=>[binding.name,binding]));
   const bindings=new Map(options.bindings.map(binding=>[quote([binding.module,binding.name]),binding]));
@@ -751,8 +752,34 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
           return `${shapeTable}[${index}]({${fields.join(', ')}})`;
         }
       }
-      const object=fresh('__jsObject'),lines=[`const ${object}: unknown = ${op('object')};`];
-      for(const item of node.properties){
+      // A contiguous data prefix can share its insertion order while the
+      // evaluated keys agree. Keep coercion interleaved with initializers.
+      // Computed anonymous definitions need their already captured name.
+      const prefix: (ts.PropertyAssignment|ts.ShorthandPropertyAssignment)[]=[];
+      for(const item of entries){
+        if(!ts.isPropertyAssignment(item)&&!ts.isShorthandPropertyAssignment(item))break;
+        if(ts.isComputedPropertyName(item.name)){
+          if(!ts.isPropertyAssignment(item))break;
+          let value=item.initializer;
+          while(ts.isParenthesizedExpression(value))value=value.expression;
+          if(ts.isArrowFunction(value)||ts.isFunctionExpression(value)||ts.isClassExpression(value))break;
+        }else if(!(ts.isIdentifier(item.name)||ts.isStringLiteral(item.name))||item.name.text==='__proto__')break;
+        prefix.push(item);
+      }
+      let start=0,initial=op('object');
+      if(provider===operations&&prefix.length>=2&&prefix.length<=32&&prefix.some(item=>ts.isComputedPropertyName(item.name))){
+        const index=computedShapes.push(prefix.length)-1;
+        const slots=prefix.flatMap(item=>{
+          const key=propertyKey(item.name,context);
+          return [key,ts.isShorthandPropertyAssignment(item)?id(item.name,context):
+            namedExpression(item.initializer,context,ts.isComputedPropertyName(item.name)?undefined:key)];
+        });
+        initial=`${computedTable}[${index}]([${slots.join(', ')}])`;
+        start=prefix.length;
+        if(start===entries.length)return initial;
+      }
+      const object=fresh('__jsObject'),lines=[`const ${object}: unknown = ${initial};`];
+      for(const item of entries.slice(start)){
         if(ts.isSpreadAssignment(item)){lines.push(`${op('spreadObject',object,expression(item.expression,context))};`);continue;}
         if(ts.isPropertyAssignment(item)){
           const key=fresh('__jsObjectKey');lines.push(`const ${key}: unknown = ${propertyKey(item.name,context)};`);
@@ -1078,6 +1105,7 @@ const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.ope
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
 ${uninitialized?`const ${uninitialized} = {};`:''}
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
+${computedShapes.length?`const ${computedTable} = [${computedShapes.map(count=>op('computedShape',String(count))).join(', ')}];`:''}
 ${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
 ${bodyText}\n${footer}\n}${publicFactory}
 `;

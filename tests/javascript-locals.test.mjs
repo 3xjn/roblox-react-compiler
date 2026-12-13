@@ -105,6 +105,16 @@ test('argument packets and immutable local props compile to direct reads', () =>
   assert.match(code, /\.objectRest\(/);
 });
 
+test('computed literals bind shape dependencies in source order and retain spread fallback', () => {
+  const fast=lower('function f(key,value,style){return {position:"relative",[key()]:value(),...style}}');
+  assert.match(fast,/\.computedShape\(2\)/);
+  assert.match(fast,/__computedShapes\[0\]\(\["position", "relative", \w+\.key\(\w+\.callSlots\(.*\), \w+\.callSlots\(/);
+  assert.match(fast,/\.spreadObject\(/);
+  for(const body of ['a:1,[key]:()=>1','a:1,get [key](){return 1}','__proto__:null,[key]:1','...x,[key]:1']){
+    assert.doesNotMatch(lower('function f(key,x){return {'+body+'}}'),/\.computedShape\(/);
+  }
+});
+
 test('static object literals share key metadata and keep evaluated values separate', () => {
   const output=lower('function f(x){const a={x, ok:false};return {x:a,ok:x()}}');
   assert.equal(output.match(/\.literalShape\(/g)?.length,1);
