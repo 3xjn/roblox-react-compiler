@@ -35,7 +35,7 @@ interface Cell {
   readonly name:string;
   readonly kind:'var'|'let'|'const';
   readonly direct?:boolean;
-  readonly moduleLocal?:'hoisted'|'lexical'|undefined;
+  readonly predeclared?:'hoisted'|'lexical'|undefined;
   readonly sourceName:string;
 }
 const quote=JSON.stringify;
@@ -195,32 +195,43 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const symbol=symbolAt(node);return symbol&&(cells.get(symbol)??symbol.declarations?.map(declaration=>declarations.get(declaration)).find(Boolean));
   };
   let uninitialized:string|undefined;
-  function moduleStorage(name:ts.Identifier,symbol:ts.Symbol):Cell['moduleLocal'] {
-    const decl=name.parent;
+  function predeclaredStorage(name:ts.Identifier,symbol:ts.Symbol):Cell['predeclared'] {
+    const binding=name.parent;
+    const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)?binding.parent.parent:binding;
     if(!ts.isFunctionDeclaration(decl)&&!ts.isVariableDeclaration(decl))return;
-    if(symbol.declarations?.length!==1||writes.some(w=>w.symbol===symbol||w.symbol.declarations?.includes(decl)))return;
-    if(ts.isFunctionDeclaration(decl)&&ts.isSourceFile(decl.parent)&&decl.body)return 'hoisted';
-    if(ts.isVariableDeclaration(decl)&&ts.isVariableDeclarationList(decl.parent)
-      &&declarationKind(decl.parent)==='const'&&decl.initializer&&ts.isVariableStatement(decl.parent.parent)
-      &&ts.isSourceFile(decl.parent.parent.parent))return 'lexical';
+    if(symbol.declarations?.length!==1||writes.some(w=>w.symbol===symbol||w.symbol.declarations?.some(d=>d===binding)))return;
+    if(ts.isFunctionDeclaration(decl)){
+      // Scope setup installs every function before the first statement.
+      // Leave sloppy block declarations and merged declarations checked.
+      if(decl.body&&(ts.isSourceFile(decl.parent)||ts.isBlock(decl.parent)&&ts.isFunctionLike(decl.parent.parent)))return 'hoisted';
+      return;
+    }
+    if(!ts.isVariableDeclarationList(decl.parent)||declarationKind(decl.parent)!=='const'||
+      !decl.initializer||!ts.isVariableStatement(decl.parent.parent))return;
+    const scope=decl.parent.parent.parent;
+    if(ts.isSourceFile(scope)&&binding===decl)return 'lexical';
+    // A hoisted function may capture an uninitialized binding. Preserve
+    // each individual initialization point, including destructuring getters.
+    if(ts.isBlock(scope)&&captured.has(symbol))return 'lexical';
   }
   function readCell(cell:Cell):string {
-    if(cell.direct||cell.moduleLocal==='hoisted')return cell.name;
-    // A reentrant call during module evaluation can observe the TDZ. Route
+    if(cell.direct||cell.predeclared==='hoisted')return cell.name;
+    // A reentrant call during initialization can observe the TDZ. Route
     // that case through the provider for the realm's original ReferenceError.
-    if(cell.moduleLocal==='lexical')return `(${cell.name} === ${uninitialized} ? ${op('read',op('binding',quote('const'),quote(cell.sourceName)))} : ${cell.name})`;
+    if(cell.predeclared==='lexical')return `(${cell.name} === ${uninitialized} ? ${op('read',op('binding',quote('const'),quote(cell.sourceName)))} : ${cell.name})`;
     return op('read',cell.name);
   }
   function allocate(name:ts.BindingName,kind:Cell['kind'],output:string[]):void {
     if(!ts.isIdentifier(name)){for(const item of name.elements)if(ts.isBindingElement(item))allocate(item.name,kind,output);return;}
     const symbol=checker.getSymbolAtLocation(name);if(!symbol){report(name,'A JavaScript binding has no lexical declaration owner.');return;}
     if(cells.has(symbol))return;
+    const direct=directLocal(name,symbol);
     const cell:Cell={name:fresh('__js_'+name.text.replace(/[^A-Za-z0-9_]/g,'_')),kind,sourceName:name.text,
-      direct:directLocal(name,symbol),moduleLocal:moduleStorage(name,symbol)};cells.set(symbol,cell);
+      direct,predeclared:direct?undefined:predeclaredStorage(name,symbol)};cells.set(symbol,cell);
     for(const declaration of symbol.declarations??[])declarations.set(declaration,cell);
-    if(cell.moduleLocal){
-      if(cell.moduleLocal==='lexical')uninitialized??=fresh('__jsUninitialized');
-      output.push(`let ${cell.name}: unknown = ${cell.moduleLocal==='lexical'?uninitialized:'undefined'};`);
+    if(cell.predeclared){
+      if(cell.predeclared==='lexical')uninitialized??=fresh('__jsUninitialized');
+      output.push(`let ${cell.name}: unknown = ${cell.predeclared==='lexical'?uninitialized:'undefined'};`);
     }else if(!cell.direct)output.push(`const ${cell.name} = ${op('binding',quote(kind),quote(name.text))};`);
   }
   function id(node:ts.Identifier,context:FunctionContext):string {
@@ -550,7 +561,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         const keyword=replacements.has(symbolAt(name)!)?'let':'const';
         output.push(`${keyword} ${cell.name}: unknown = ${value};`);return;
       }
-      if(cell.moduleLocal){output.push(`${cell.name} = ${value};`);return;}
+      if(cell.predeclared){output.push(`${cell.name} = ${value};`);return;}
       output.push(`${op(initialize?'initialize':'write',cell.name,value)};`);return;
     }
     const capture=fresh('__jsDestructure');output.push(`const ${capture}: unknown = ${value};`);
@@ -1068,7 +1079,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       const cell=cellAt(item.name);
       if(cell){
         const value=functionValue(item,context);
-        prologue.push(cell.moduleLocal?`${cell.name} = ${value};`:`${op('initialize',cell.name,value)};`);
+        prologue.push(cell.predeclared?`${cell.name} = ${value};`:`${op('initialize',cell.name,value)};`);
       }
     }
     return prologue;

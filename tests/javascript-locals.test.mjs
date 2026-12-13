@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import ts from 'typescript';
 import {compileJavaScriptModule} from '../dist/javascript-module.js';
 
 function lower(code) {
@@ -185,6 +186,47 @@ test('stable module functions use native recursion and lexical reads guard early
   assert.match(code,/=== __t\w+ \? \w+\.read\(\w+\.binding\("const", "token"\)\) : __t\w+/);
   assert.match(lower('function f(){} function replace(x){f=x}'),/\.binding\("let", "f"\)/);
   assert.match(lower('const x=1; function update(obj){({x}=obj)}'),/\.write\(/);
+});
+
+test('immutable captures preserve reentrant and partial initialization without per-call cells', () => {
+  const code=lower('export function f(source){function read(){return x} function later(){return y} const {x,y}=source(read,later);return read}');
+  assert.doesNotMatch(code,/= \w+\.binding\(|\.initialize\(|\.readPattern\(/);
+  const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const exports={};
+  new Function('exports',outputText)(exports);
+  let allocations=0;
+  const ops={
+    object:()=>({}), define:(o,k,v)=>o[k]=v, requireObject:assert.ok, get:(o,k)=>o[k],
+    functionSlots:body=>(...args)=>body(undefined,undefined,...args),
+    callSlots:(fn,receiver,count,...args)=>fn.apply(receiver,args),
+    binding:(_,name)=>{allocations++;return name},
+    read:name=>{throw new ReferenceError(name)},
+  };
+  const {f}=exports.create({__javascriptValues:{ops,nulls:{}}});
+  const first=f(()=>({x:1,y:2}));
+  const second=f(()=>({x:undefined,y:3}));
+  assert.equal(first(),1);
+  assert.equal(second(),undefined);
+  assert.equal(allocations,0);
+  let saved;
+  const third=f((read,later)=>{
+    assert.throws(read,/ReferenceError: x/);
+    saved=later;
+    return {x:false,get y(){
+      assert.equal(read(),false);
+      assert.throws(later,/ReferenceError: y/);
+      return 4;
+    }};
+  });
+  assert.equal(third(),false);
+  assert.equal(saved(),4);
+  assert.equal(first(),1);
+  assert.equal(allocations,2);
+  for(const write of ['x=2','({x}=source)','x++','[x]=source','for(x of source){}']){
+    const assigned=lower('function f(source){const {x}=source;function edit(){'+write+'}return edit}');
+    assert.match(assigned,/= \w+\.binding\("const", "x"\)/,write);
+  }
+  assert.match(lower('function f(){function g(){} g=()=>1; return g}'),/= \w+\.binding\("let", "g"\)/);
 });
 
 test('defaults keep only unsafe parameters checked', () => {
