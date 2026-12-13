@@ -378,15 +378,27 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     };
     // Only inert arguments may cross the property lookup. A getter can
     // reenter the caller, replace a mutable local or throw before arguments.
+    let initializedCall:string|undefined;
+    const guards=new Set<string>();
     if(provider===operations && steps.length===2 && ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) && !node.questionDotToken &&
       !node.expression.questionDotToken && node.arguments.every(arg=>
         ts.isNumericLiteral(arg) || ts.isStringLiteral(arg) ||
         arg.kind===ts.SyntaxKind.NullKeyword || arg.kind===ts.SyntaxKind.TrueKeyword ||
         arg.kind===ts.SyntaxKind.FalseKeyword ||
-        (ts.isIdentifier(arg) && cellAt(arg)?.direct && !replacements.has(symbolAt(arg)!)))){
-      return op('callField',expression(base,context),quote(node.expression.name.text),
-        String(node.arguments.length),...node.arguments.map(arg=>expression(arg,context)));
+        (ts.isIdentifier(arg) && (cellAt(arg)?.direct || cellAt(arg)?.predeclared && ts.isIdentifier(base))
+          && !replacements.has(symbolAt(arg)!)))){
+      const args=node.arguments.map(arg=>{
+        const cell=ts.isIdentifier(arg)?cellAt(arg):undefined;
+        if(cell?.predeclared==='lexical'){
+          guards.add(`${cell.name} !== ${uninitialized}`);
+          return cell.name;
+        }
+        return expression(arg,context);
+      });
+      initializedCall=op('callField',expression(base,context),quote(node.expression.name.text),
+        String(node.arguments.length),...args);
+      if(!guards.size)return initializedCall;
     }
     // Straight-line reads and free calls need no synthetic closure. Method
     // calls still capture the receiver before evaluating their arguments.
@@ -411,7 +423,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         lines.push(`${receiver} = ${current};`,`${current} = ${op('get',current,key)};`);
       }
     }
-    return iife(lines,current);
+    // The getter must still run before an argument in its temporal dead zone
+    // can throw. Only initialized immutable captures take the fixed path.
+    const ordered=iife(lines,current);
+    return initializedCall?`(${[...guards].join(' && ')} ? ${initializedCall} : ${ordered})`:ordered;
   }
   function functionValue(node:ts.FunctionDeclaration|ts.FunctionExpression|ts.ArrowFunction|ts.MethodDeclaration|ts.ConstructorDeclaration|ts.GetAccessorDeclaration|ts.SetAccessorDeclaration,outer:FunctionContext,inferredName='',constructor=false,
     inlineArrow?:(body:string,length:number,guard:ReturnType<typeof nullReturn>)=>string):string {
@@ -755,6 +770,20 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       if(node.operatorToken.kind===ts.SyntaxKind.EqualsToken&&pattern(node.left)){
         const input=fresh('__jsAssignmentValue'),lines=[`const ${input}: unknown = ${expression(node.right,context)};`];
         assign(node.left,()=>input,lines,context);return iife(lines,input);
+      }
+      // Fixed references to one lexical receiver have no key coercion.
+      // A captured const still goes through its temporal-dead-zone guard.
+      if(provider===operations && operator==='=' && ts.isPropertyAccessExpression(node.left) &&
+        ts.isIdentifier(node.left.expression)){
+        const owner=node.left.expression, cell=cellAt(owner);
+        if(cell && (cell.direct || cell.predeclared) && !replacements.has(symbolAt(owner)!)){
+          const target=quote(node.left.name.text);
+          if(ts.isPropertyAccessExpression(node.right) && !node.right.questionDotToken &&
+            ts.isIdentifier(node.right.expression) && cellAt(node.right.expression)===cell){
+            return op('forwardField',readCell(cell),target,quote(node.right.name.text));
+          }
+          return op('set',readCell(cell),target,expression(node.right,context));
+        }
       }
       if(node.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)
         return reference(node.left,context,(get,set)=>operator==='='?set(expression(node.right,context))

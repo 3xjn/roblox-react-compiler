@@ -170,7 +170,7 @@ test('field calls only move inert operands across method lookup', () => {
   assert.match(fast,/\.callField\(\w+, "run", 0\)/);
   assert.match(fast,/\.callField\(\w+, "read", 5,/);
   for(const body of ['r.read(x())','r.read(x.y)','r.read(...x)','r?.read(x)','r.read?.(x)',
-    'r[x](1)','let a=x;a=2;r.read(a)','function g(){return r.read(y)}g();const y=3']){
+    'r[x](1)','let a=x;a=2;r.read(a)']){
     assert.doesNotMatch(lower('function f(r,x){'+body+'}'),/\.callField\(\w+, "read"/);
   }
 });
@@ -181,6 +181,32 @@ test('branch lowering preserves short-circuiting and operand values', () => {
   assert.match(code,/\.get\(.*\.callSlots\(/);
   assert.match(code,/\.truthy\(\w+\) \? \w+ : \w+/);
   assert.match(lower('function g(a){return a?.f(a)}'), /=== undefined/);
+});
+
+test('live field transfers retain receiver identity and fall back on dynamic references', () => {
+  const code=lower('function create(x){const r={next:x,commit:()=>{r.value=r.next}};return r}');
+  assert.match(code,/\.forwardField\(.*\.binding\("const", "r"\).*"value", "next"\)/);
+  assert.match(lower('function f(x){return x.a=x.b}'),/return \w+\.forwardField\(/);
+  for(const right of ['x?.b','y.b','x[y]','x.b()','x.b+1']){
+    assert.doesNotMatch(lower('function f(x,y){return x.a='+right+'}'),/\.forwardField\(/);
+  }
+  assert.doesNotMatch(lower('function f(x){return x().a=x().b}'),/\.forwardField\(/);
+});
+
+test('captured method arguments perform lookup before a temporal dead zone error', () => {
+  const code=lower('export function run(host){function call(){return host.read(token)} const token=call();return token}');
+  assert.match(code,/!== \w+ \? \w+\.callField\(/);
+  const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const exports={};
+  new Function('exports',outputText)(exports);
+  const events=[];
+  const ops={object:()=>({}),define:(o,k,v)=>o[k]=v,get:(o,k)=>o[k],
+    functionSlots:body=>(...args)=>body(undefined,undefined,...args),
+    callSlots:(fn,receiver,count,...args)=>fn.apply(receiver,args),
+    binding:(_,name)=>name,read:name=>{events.push(name);throw new ReferenceError(name)}};
+  const {run}=exports.create({__javascriptValues:{ops,nulls:{}}});
+  assert.throws(()=>run({get read(){events.push('getter');return ()=>1}}),ReferenceError);
+  assert.deepEqual(events,['getter','token']);
 });
 
 test('mutating a property preserves the fixed receiver and computed key bindings', () => {
