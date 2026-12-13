@@ -117,7 +117,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       &&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)markTarget(node.left);
     if((ts.isPrefixUnaryExpression(node)||ts.isPostfixUnaryExpression(node))
       &&(node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken))markTarget(node.operand);
-    if(ts.isForOfStatement(node)||ts.isForInStatement(node))markTarget(node.initializer);
+    if((ts.isForOfStatement(node)||ts.isForInStatement(node))&&!ts.isVariableDeclarationList(node.initializer))markTarget(node.initializer);
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
       const binding=symbol?.valueDeclaration;
@@ -126,6 +126,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       if(symbol&&binding&&decl&&ts.isVariableDeclaration(decl)
         &&(ts.isBindingElement(binding)?binding.name:decl.name)!==node){
         if(node.pos<decl.end)checked.add(symbol);
+        const loop=decl.parent.parent;
+        if((ts.isForInStatement(loop)||ts.isForOfStatement(loop))&&node.pos<loop.expression.end)checked.add(symbol);
         // Function declarations can run before their textual position.
         for(let parent=node.parent;parent&&parent!==decl.parent.parent.parent;parent=parent.parent){
           if(ts.isFunctionDeclaration(parent)){checked.add(symbol);break;}
@@ -143,6 +145,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
       ?binding.parent.parent:binding;
     if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer);
+    if(ts.isVariableDeclaration(decl)&&decl.name===name&&ts.isVariableDeclarationList(decl.parent)
+      &&(ts.isForInStatement(decl.parent.parent)||ts.isForOfStatement(decl.parent.parent))){
+      return declarationKind(decl.parent)!=='var'&&!decl.initializer;
+    }
     if(!ts.isVariableDeclaration(decl)||!ts.isVariableDeclarationList(decl.parent)
       ||!ts.isVariableStatement(decl.parent.parent)||!ts.isBlock(decl.parent.parent.parent))return false;
     return declarationKind(decl.parent)==='const'&&!!decl.initializer;
@@ -694,6 +700,26 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     return output.join('\n');
   }
+  // A terminal break in a mutually exclusive arm has no work to do.
+  // Keep the completion protocol if any other break can target the switch.
+  const terminalBreaks=new Set<ts.BreakStatement>();
+  function exclusiveArms(clauses:readonly ts.CaseOrDefaultClause[]):boolean {
+    const ends=new Set<ts.BreakStatement>();
+    for(const [index,clause] of clauses.entries()){
+      let end=clause.statements.at(-1);
+      while(end&&ts.isBlock(end))end=end.statements.at(-1);
+      if(end&&ts.isBreakStatement(end)&&!end.label)ends.add(end);
+      else if(index!==clauses.length-1&&(!end||!(ts.isReturnStatement(end)||ts.isThrowStatement(end)||ts.isContinueStatement(end))))return false;
+    }
+    function early(node:ts.Node):boolean {
+      if(ts.isFunctionLike(node)||ts.isSwitchStatement(node)||ts.isIterationStatement(node,false))return false;
+      if(ts.isBreakStatement(node))return !ends.has(node);
+      return !!ts.forEachChild(node,early);
+    }
+    if(clauses.some(early))return false;
+    for(const end of ends)terminalBreaks.add(end);
+    return true;
+  }
   function statement(node:ts.Statement,context:FunctionContext):string {
     if(ts.isBlock(node))return `{\n${block(node.statements,context)}\n}`;
     if(ts.isEmptyStatement(node)||ts.isImportDeclaration(node)||ts.isExportDeclaration(node)||ts.isInterfaceDeclaration(node)||ts.isTypeAliasDeclaration(node)||ts.isFunctionDeclaration(node))return '';
@@ -716,7 +742,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         const names=(name:ts.BindingName):void=>{if(ts.isIdentifier(name))bound.push(name);else for(const item of name.elements)if(ts.isBindingElement(item))names(item.name);};
         for(const declaration of list.declarations){allocate(declaration.name,kind,prologue);names(declaration.name);}
         prologue.push(variable(list,context));
-        if(kind==='const')return `{ ${prologue.join('\n')} for (; ${node.condition?op('truthy',expression(node.condition,context)):'true'}; ${node.incrementor?expression(node.incrementor,context):''}) ${body(node.statement,loopContext)} }`;
+        // Without closures the identity of a per-iteration environment is
+        // unobservable. Keep the checked cell and use native loop completion.
+        const captures=(item:ts.Node):boolean=>ts.isFunctionLike(item)||ts.isClassLike(item)||!!ts.forEachChild(item,captures);
+        if(kind==='const'||!captures(node))return `{ ${prologue.join('\n')} for (; ${node.condition?op('truthy',expression(node.condition,context)):'true'}; ${node.incrementor?expression(node.incrementor,context):''}) ${body(node.statement,loopContext)} }`;
         // Each let iteration gets a fresh environment, including the first
         // condition and the next iteration's update. Initializer closures keep
         // their original environment. finally carries values across continue,
@@ -758,6 +787,14 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       // CaseBlock is one lexical scope. Initialize its functions and TDZ cells
       // before evaluating case expressions, after the discriminant.
       const statements=clauses.flatMap(clause=>[...clause.statements]);
+      if(exclusiveArms(clauses)){
+        prefix.push(...scope(statements,context));
+        const arm=(clause:ts.CaseOrDefaultClause)=>`{ ${clause.statements.map(item=>statement(item,context)).join('\n')} }`;
+        const branches=clauses.filter(ts.isCaseClause).map(clause=>
+          `if (${op('strictEqual',discriminant,expression(clause.expression,context))}) ${arm(clause)}`);
+        if(defaultIndex>=0)branches.push(arm(clauses[defaultIndex]!));
+        return `{ ${prefix.join('\n')} ${branches.join(' else ')} }`;
+      }
       prefix.push(...scope(statements,switchContext));
       prefix.push(`let ${selected} = -1;`,`const ${completion} = {};`);
       clauses.forEach((clause,index)=>{if(ts.isCaseClause(clause))prefix.push(`if (${selected} === -1 && ${op('truthy',op('binary',quote('==='),discriminant,expression(clause.expression,switchContext)))}) ${selected} = ${index};`);});
@@ -767,6 +804,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       return `{ ${prefix.join('\n')} }`;
     }
     if(ts.isBreakStatement(node)||ts.isContinueStatement(node)){
+      if(ts.isBreakStatement(node)&&terminalBreaks.has(node))return ';';
       if(node.label){report(node,'Labeled JavaScript completion needs a label owner.');return '';}
       return ts.isBreakStatement(node)?context.switchBreak?`throw ${context.switchBreak};`:'break;':'continue;';
     }

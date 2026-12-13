@@ -12,6 +12,31 @@ function lower(code) {
   return result.source;
 }
 
+test('exclusive switch arms avoid exception handlers and test cases before default', () => {
+  const code=lower('function f(x,a,b){switch(x){case a(): { x(); break; } default: return 5; case b(): break;}}');
+  assert.equal(code.match(/\.strictEqual\(/g)?.length,2);
+  assert.match(code,/else if .*strictEqual/);
+  assert.doesNotMatch(code,/SwitchBreak|catch \(/);
+  for(const body of ['case 1: x(); case 2: break;', 'case 1: if(x) break; x(); break;', 'default: { if(x) break; x(); }']){
+    assert.match(lower('function f(x){switch(x){'+body+'}}'),/catch \(/);
+  }
+});
+
+test('counted loops preserve separate cells when closures can escape', () => {
+  assert.doesNotMatch(lower('function f(a){for(let i=0;i<4;i++){if(i)continue;a(i)}}'),/finally/);
+  assert.match(lower('function f(a){for(let i=0;i<4;i++){a(()=>i)}}'),/finally/);
+  assert.match(lower('function f(a){for(let i=a(()=>i);i<4;i++){a(i)}}'),/finally/);
+});
+
+test('iteration locals can use native per-iteration storage when never rebound', () => {
+  for(const op of ['of','in']){
+    const code=lower('function f(a){for(const key '+op+' a){a(()=>key)}}');
+    assert.doesNotMatch(code,/\.binding\("const", "key"\)/);
+    assert.match(lower('function f(a){for(let key '+op+' a){key=1}}'),/\.binding\("let", "key"\)/);
+    assert.match(lower('function f(a){for(const key '+op+' key){a(key)}}'),/\.binding\("const", "key"\)/);
+  }
+});
+
 test('argument packets and immutable local props compile to direct reads', () => {
   const code = lower('export function f(props) { const {x: alias, ...rest} = props; const sum = alias + 1; return () => [sum, rest]; }');
   assert.match(code, /\.functionSlots\(\(__t\w+: unknown, __t\w+: unknown, __t\w+: unknown\)/);
