@@ -131,10 +131,44 @@ test('record kernels slice conditional writes and retain the coercion path', () 
 
 test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {
   const output = lower('export function ratio(x,lo,hi) {return (x-lo)*100/(hi-lo)}');
-  assert.match(output, /"ordinary", "nnn", __t\w+, true/);
+  assert.match(output, /\.functionSlots\(/);
+  assert.equal(output.match(/typeIs\(/g).length,3);
   assert.match(output, /"ratio": \(input: .*Binding<readonly \[number, number, number\]>\) => input.map\(__t\w+\)/);
   assert.match(output, /values\[2\] as number/);
   assert.match(output, /\.binary\("\/"/);
+});
+
+test('numeric bindings and positional calls preserve local intermediates and coercion order', () => {
+  const source = 'export function delta(a,b){const d=a-b, twice=d+d;return twice/d} export function diff(a,b){return a-b}';
+  const output = lower(source);
+  const exports = {};
+  const {outputText} = ts.transpileModule(output,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  new Function('exports','typeIs',outputText)(exports,(v,type)=>typeof v===type);
+  let checked=0;
+  const ops={
+    functionSlots:fn=>(...args)=>fn(undefined,undefined,...args),
+    object:()=>({}),define:(o,k,v)=>o[k]=v,
+    binary:(op,a,b)=>{checked++;return op==='-'?a-b:op==='+'?a+b:a/b},
+  };
+  const api=exports.create({__javascriptValues:{ops,nulls:{value:null}}});
+  for(const a of [0,-0,2,NaN,Infinity,-Infinity]) for(const b of [0,-0,1,Infinity]){
+    const d=a-b;
+    for(const [name,expected] of [['diff',d],['delta',(d+d)/d]]){
+      assert.ok(Object.is(api[name](a,b),expected));
+      assert.ok(Object.is(exports.nativeBindings[name]({map:fn=>fn([a,b])}),expected));
+    }
+  }
+  assert.equal(checked,0);
+  const reads=[];
+  const arg=n=>({valueOf(){reads.push(n);return n}});
+  assert.equal(api.delta(arg(3),arg(1)),2);
+  assert.deepEqual(reads,[3,1]);
+  assert.ok(Number.isNaN(api.diff(1)));
+  assert.equal(api.diff('5',false),5);
+  assert.equal(checked,5);
+  for(const body of ['const d=a.x;return d-b','let d=a-b;return d','const d=a-b;return d+"x"']){
+    assert.doesNotMatch(lower('export function bad(a,b){'+body+'}'),/nativeBindings|typeIs\(/);
+  }
 });
 
 test('a predicate may depend on the type but not identity of a second input', () => {

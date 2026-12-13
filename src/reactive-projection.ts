@@ -115,7 +115,7 @@ export function nullReturn(node:ts.SignatureDeclaration,checker:ts.TypeChecker):
 export interface Projection {
   // n = numeric value, s = primitive string, t = typeof only.
   readonly inputs: string;
-  readonly kernel?: string;
+  readonly kernel?: (parameters: readonly string[]) => string;
 }
 
 /** Only closed, scalar computations can be reused across calls. Reject an
@@ -131,7 +131,8 @@ export function projection(node: ts.FunctionDeclaration, checker: ts.TypeChecker
     parameters.set(symbol, i);
   }
   const inputs: string[] = [];
-  const locals = new Set<ts.Symbol>();
+  const locals = new Map<ts.Symbol,string>();
+  const declarations: string[] = [];
   let arithmetic = 0;
   let readsString = false;
   function input(expr: ts.Expression, kind: string): string | undefined {
@@ -141,7 +142,7 @@ export function projection(node: ts.FunctionDeclaration, checker: ts.TypeChecker
     const index = parameters.get(symbol);
     if (index === undefined || (inputs[index] && inputs[index] !== kind)) return;
     inputs[index] = kind;
-    return '(values[' + index + '] as number)';
+    return '@' + index;
   }
   // For numeric projections emit a second body using native arithmetic. For
   // predicates the checked body runs on cache misses, preserving UTF-16 reads.
@@ -150,7 +151,7 @@ export function projection(node: ts.FunctionDeclaration, checker: ts.TypeChecker
     if (ts.isNumericLiteral(expr) && Number.isFinite(Number(expr.text))) return String(Number(expr.text));
     if (ts.isIdentifier(expr)) {
       const symbol = checker.getSymbolAtLocation(expr);
-      if (symbol && locals.has(symbol)) return 'local';
+      if (symbol && locals.has(symbol)) return locals.get(symbol);
       return input(expr, 'n');
     }
     if (ts.isBinaryExpression(expr)) {
@@ -178,10 +179,14 @@ export function projection(node: ts.FunctionDeclaration, checker: ts.TypeChecker
   for (const statement of statements.slice(0,-1)) {
     if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) return;
     for (const decl of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(decl.name) || !decl.initializer || !visit(decl.initializer)) return;
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) return;
+      const expression = visit(decl.initializer);
+      if (!expression) return;
       const symbol = checker.getSymbolAtLocation(decl.name);
-      if (!symbol) return;
-      locals.add(symbol);
+      if (!symbol || locals.has(symbol) || parameters.has(symbol)) return;
+      const name = '_numeric' + locals.size;
+      declarations.push('const ' + name + ' = ' + expression + ';');
+      locals.set(symbol,name);
     }
   }
   const last = statements.at(-1);
@@ -189,8 +194,11 @@ export function projection(node: ts.FunctionDeclaration, checker: ts.TypeChecker
   const body = visit(last.expression);
   if (!body || node.parameters.some((_, i) => !inputs[i])) return;
   const signature = inputs.join('');
-  if (!locals.size && !predicate && !readsString && arithmetic >= 2) {
-    return {inputs: signature, kernel: '(values: readonly unknown[]): number => ' + body};
+  if (locals.size <= 24 && !predicate && !readsString && arithmetic > 0) {
+    // The tuple mapper and guarded positional call use the same arithmetic.
+    // Keep local values as locals so repeated uses never expand the tree.
+    const block = '{ ' + declarations.join(' ') + ' return ' + body + '; }';
+    return {inputs: signature, kernel: args => block.replace(/@(\d+)/g, (_, i) => args[Number(i)]!)};
   }
   if (readsString && /^st?$/.test(signature)) return {inputs: signature};
   return;

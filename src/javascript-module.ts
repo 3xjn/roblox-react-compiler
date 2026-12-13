@@ -542,7 +542,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     for(const parameter of node.parameters)allocate(parameter.name,'let',parameterCells);
     const parameterInit:string[]=[];
     const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
-    const slots=!constructor&&!asynchronous&&!plan&&!readsArguments&&node.parameters.length<=16
+    const slots=!constructor&&!asynchronous&&(!plan||plan.kernel)&&!readsArguments&&node.parameters.length<=16
       &&!node.parameters.some(p=>p.dotDotDotToken)?node.parameters.map(()=>fresh('__jsSlot')):undefined;
     node.parameters.forEach((parameter,index)=>{
       const value=parameter.dotDotDotToken
@@ -580,15 +580,17 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         });
       if(kernel)body=kernel+'\n'+body;
     }
+    if(plan?.kernel && slots && ts.isFunctionDeclaration(node)){
+      const guard=slots.map(slot=>'typeIs('+slot+', "number")').join(' && ');
+      body='if ('+guard+') '+plan.kernel(slots)+'\n'+body;
+      const tuple=slots.map((_,i)=>'(values['+i+'] as number)');
+      numericKernels.set(node,{name:fresh('__jsNumeric'),arity:slots.length,
+        source:'(values: readonly unknown[]): number => '+plan.kernel(tuple)});
+    }
     const callback=trace?op('recordBuilder',provider,`(${trace}: typeof ${provider}, ${params}): unknown => {\n${body}\n}`):`(${params}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
     if(inlineArrow && slots && arrow)return inlineArrow(callback,length,nullReturn(node,checker));
-    const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
-    if(plan?.kernel&&ts.isFunctionDeclaration(node)){
-      const name=fresh('__jsNumeric');
-      numericKernels.set(node,{name,source:plan.kernel,arity:plan.inputs.length});
-      extra[1]=name;
-    }
+    const extra=plan&&!plan.kernel?[quote(plan.inputs),'undefined']:[];
     // A rest parameter or arguments (including lexical arrow reads) observes
     // the logical argument array. Other functions only read fixed slots.
     if(!slots&&!asynchronous&&!readsArguments&&!node.parameters.some(p=>p.dotDotDotToken)){
@@ -1320,6 +1322,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   // The factory snapshots exports after direct module evaluation, just as
   // the graph linker does. Only deferred writes need a live reference.
   const bindingFields:string[]=[];
+  const bindingKernels=new Set<string>();
   for (const {identifier, symbol, deferred} of writes) {
     if (!deferred || !publicBindings.has(symbol)) continue;
     const declaration = symbol.declarations?.find(ts.isClassDeclaration);
@@ -1342,6 +1345,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(fn&&ts.isFunctionDeclaration(fn)&&!writes.some(w=>w.symbol===owned||w.symbol.declarations?.includes(fn))){
       const kernel=numericKernels.get(fn);
       if(kernel){
+        bindingKernels.add(`const ${kernel.name} = ${kernel.source};`);
         const tuple=Array(kernel.arity).fill('number').join(', ');
         bindingFields.push(`${quote(item.name)}: (input: import("@rbxts/react").Binding<readonly [${tuple}]>) => input.map(${kernel.name})`);
       }
@@ -1367,7 +1371,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const publicFactory=runtimeType?`\nexport function create(${dependencies}: Dependencies): ${publicType};\nexport function create(${dependencies}: Dependencies): unknown { return createRuntime(${dependencies}); }\n`:'';
   const output=`// Compiled from actual JavaScript ${quote(options.filename)}. Public declarations are a trusted ABI, not an implementation type proof.\n${publicImport}${[...nativeTypes.values()].map(type=>type.name==='*'?`import type * as ${type.alias} from ${quote(type.module)};`:`import type { ${type.name} as ${type.alias} } from ${quote(type.module)};`).join('\n')}
 export interface Dependencies { readonly ${quote(contextName)}: { ${providerShape} }; ${fieldsText} }
-${[...numericKernels.values()].map(kernel=>`const ${kernel.name} = ${kernel.source};`).join('\n')}
+${[...bindingKernels].join('\n')}
 ${bindingFields.length?`export const nativeBindings = { ${bindingFields.join(', ')} };`:''}
 ${runtimeShape}export function ${factory}(${dependencies}: Dependencies): ${runtimeType??publicType};
 export function ${factory}(${dependencies}: Dependencies): unknown {
