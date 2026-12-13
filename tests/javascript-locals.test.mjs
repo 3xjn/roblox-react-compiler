@@ -16,7 +16,11 @@ test('static record reads share plans without grouping observable initializers',
   const code=lower('function f(x,y){const {a,b:c,...d}=x;const {a:e,b:g,...h}=y;return [a,c,d,e,g,h]}');
   assert.equal(code.match(/\.readPattern\(/g)?.length,1);
   assert.equal(code.match(/__readPatterns\[0\]\(/g)?.length,2);
-  for(const pattern of ['a,b=1,c','a,[x]:b,c','a,b:{y},c','a,b,c=()=>a']){
+  const defaults=lower('function f(x){const {a=1,b:alias=false,c=null,d="yes",e=true,...rest}=x;return [a,alias,c,d,e,rest]}');
+  assert.match(defaults,/\.readPattern\(\["a","b","c","d","e"\], true\)/);
+  assert.equal(defaults.match(/=== undefined \?/g)?.length,5);
+  assert.doesNotMatch(defaults,/\.objectRest\(/);
+  for(const pattern of ['a,b=a,c','a,b=x(),c','a,[x]:b,c','a,b:{y},c','a,b,c=()=>a']){
     assert.doesNotMatch(lower('function f(x){const {'+pattern+'}=x}'),/\.readPattern\(/);
   }
 });

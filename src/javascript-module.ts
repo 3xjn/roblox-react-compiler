@@ -487,18 +487,24 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     const capture=fresh('__jsDestructure');output.push(`const ${capture}: unknown = ${value};`);
     if(ts.isObjectBindingPattern(name)){
-      // Static field reads may be grouped only if no partial initialization
-      // is observable through a getter, default expression or computed key.
+      // Direct locals cannot expose partial initialization. Primitive literal
+      // defaults are effect-free and can be selected after the ordered reads.
       if(name.elements.length>=3 && name.elements.length<=48 && name.elements.every(item=>
-        ts.isIdentifier(item.name) && cellAt(item.name)?.direct && !item.initializer &&
+        ts.isIdentifier(item.name) && cellAt(item.name)?.direct &&
+        (!item.initializer || ts.isNumericLiteral(item.initializer) || ts.isStringLiteral(item.initializer) ||
+          item.initializer.kind===ts.SyntaxKind.TrueKeyword || item.initializer.kind===ts.SyntaxKind.FalseKeyword ||
+          item.initializer.kind===ts.SyntaxKind.NullKeyword) &&
         (!item.propertyName || ts.isIdentifier(item.propertyName) || ts.isStringLiteral(item.propertyName)))){
         const keys=name.elements.filter(item=>!item.dotDotDotToken)
           .map(item=>(item.propertyName as ts.Identifier|ts.StringLiteral|undefined)?.text??(item.name as ts.Identifier).text);
         const signature=quote(keys)+', '+String(keys.length!==name.elements.length);
         const index=patterns.get(signature)??patterns.size;
         patterns.set(signature,index);
-        const locals=name.elements.map(item=>cellAt(item.name as ts.Identifier)!.name);
+        const locals=name.elements.map(item=>item.initializer?fresh('__jsField'):cellAt(item.name as ts.Identifier)!.name);
         output.push(`const [${locals.join(', ')}] = ${patternTable}[${index}](${capture});`);
+        name.elements.forEach((item,i)=>{
+          if(item.initializer)bind(item.name,locals[i]!,output,context,initialize,item.initializer);
+        });
         return;
       }
       const excluded:string[]=[];
