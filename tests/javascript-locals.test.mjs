@@ -24,6 +24,25 @@ test('template substitutions use ordered string conversion including traced keys
   assert.match(lower('function f(x){return ""+x}'),/\.binary\("\+"/);
 });
 
+test('template choices preformat scalar outcomes and retain ordered live conditions', () => {
+  const code=lower('export function run(f){return `${(f()?-1:1)*50}% ${f()?"left":"right"} ${f()?-0:3}`}');
+  assert.doesNotMatch(code,/\.(string|unary|binary)\(/);
+  const {outputText}=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}});
+  const exports={};
+  new Function('exports',outputText)(exports);
+  const ops={object:()=>({}),define:(o,k,v)=>o[k]=v,truthy:Boolean,
+    functionSlots:body=>(...args)=>body(undefined,undefined,...args),
+    callSlots:(fn,receiver,count,...args)=>fn.apply(receiver,args)};
+  const {run}=exports.create({__javascriptValues:{ops,nulls:{}}});
+  for(const [inputs,expected] of [[[true,0,1],'-50% right 0'],[['',1,false],'50% left 3']]){
+    let calls=0;
+    assert.equal(run(()=>inputs[calls++]),expected);
+    assert.equal(calls,3);
+  }
+  for(const expr of ['b?x:1','(b?-1:1)*x','(b?x():1)*2','(b?"left":1)*2'])
+    assert.match(lower('function f(b,x){return `${'+expr+'}`}'),/\.string\(/);
+});
+
 test('entry loops read values lazily and only hoist stable projected guards', () => {
   const filter='function choose(k,v){return k.charCodeAt(0)===97 && typeof v==="number"}';
   const body='function f(x,emit){for(const k in x){const v=x[k];if(choose(k,v)){emit(()=>[k,v])}}}';

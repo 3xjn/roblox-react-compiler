@@ -711,6 +711,39 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     return op('truthy',expression(node,context));
   }
+  // A literal choice in a template only depends on its predicate. Keep that
+  // expression at the original substitution site and preformat both outcomes.
+  function templateChoice(input:ts.Expression,context:FunctionContext):string|undefined {
+    function unwrap(n:ts.Expression):ts.Expression {
+      while(ts.isParenthesizedExpression(n))n=n.expression;
+      return n;
+    }
+    function numeric(n:ts.Expression):number|undefined {
+      n=unwrap(n);
+      if(ts.isNumericLiteral(n))return Number(n.text);
+      if(ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.MinusToken&&ts.isNumericLiteral(n.operand))
+        return -Number(n.operand.text);
+      return;
+    }
+    let choice=unwrap(input);
+    let scale:number|undefined;
+    if(ts.isBinaryExpression(choice)&&choice.operatorToken.kind===ts.SyntaxKind.AsteriskToken){
+      scale=numeric(choice.right);
+      if(scale===undefined)return;
+      choice=unwrap(choice.left);
+    }
+    if(!ts.isConditionalExpression(choice))return;
+    function format(branch:ts.Expression):string|undefined {
+      branch=unwrap(branch);
+      if(scale===undefined&&ts.isStringLiteralLike(branch))return branch.text;
+      const value=numeric(branch);
+      if(value===undefined)return;
+      return String(scale===undefined?value:value*scale);
+    }
+    const yes=format(choice.whenTrue), no=format(choice.whenFalse);
+    if(yes===undefined||no===undefined)return;
+    return `(${condition(choice.condition,context)} ? ${quote(yes)} : ${quote(no)})`;
+  }
   function expression(node:ts.Expression,context:FunctionContext):string {
     if(ts.isParenthesizedExpression(node)||ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)||ts.isNonNullExpression(node)||ts.isSatisfiesExpression(node))return `(${expression(node.expression,context)})`;
     if(ts.isIdentifier(node))return id(node,context);
@@ -906,7 +939,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       // default primitive hint for a template operand.
       const parts:string[]=node.head.text?[quote(node.head.text)]:[];
       for(const span of node.templateSpans){
-        parts.push(op('string',expression(span.expression,context)));
+        const choice=provider===operations?templateChoice(span.expression,context):undefined;
+        parts.push(choice??op('string',expression(span.expression,context)));
         if(span.literal.text)parts.push(quote(span.literal.text));
       }
       return '('+parts.join(' + ')+')';
