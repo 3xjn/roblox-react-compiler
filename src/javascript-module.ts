@@ -30,7 +30,7 @@ export interface JavaScriptModuleResult {
   readonly sourceValueContext:{readonly name:string;readonly bindings:readonly Pick<GlobalBinding,'name'|'valueType'>[]};
 }
 interface FunctionContext {readonly receiver:string;readonly args?:string|undefined;readonly argumentsValue?:string|undefined;readonly constructorFrame?:string|undefined;readonly newTarget?:string|undefined;readonly strict:boolean;readonly asynchronous?:boolean;readonly switchBreak?:string|undefined;readonly switchCompletions?:readonly string[]}
-interface Cell {readonly name:string;readonly kind:'var'|'let'|'const'}
+interface Cell {readonly name:string;readonly kind:'var'|'let'|'const';readonly direct?:boolean}
 const quote=JSON.stringify;
 
 /** JavaScript has no authored TypeScript implementation signature. Lower its
@@ -97,6 +97,50 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   }
   const op=(name:string,...args:string[])=>`${operations}.${name}(${args.join(', ')})`;
   const symbolAt=(node:ts.Identifier)=>ts.isShorthandPropertyAssignment(node.parent)?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node);
+  // Local values need no runtime binding when every read is dominated by
+  // initialization. Keep checked cells for mutation, TDZ and hoisted reads.
+  const checked = new Set<ts.Symbol>();
+  const markTarget=(node:ts.Node):void=>{
+    if(ts.isIdentifier(node)){
+      const symbol=symbolAt(node);
+      if(symbol)checked.add(symbol);
+    }else ts.forEachChild(node,markTarget);
+  };
+  const inspect=(node:ts.Node):void=>{
+    if(ts.isBinaryExpression(node)&&node.operatorToken.kind>=ts.SyntaxKind.FirstAssignment
+      &&node.operatorToken.kind<=ts.SyntaxKind.LastAssignment)markTarget(node.left);
+    if((ts.isPrefixUnaryExpression(node)||ts.isPostfixUnaryExpression(node))
+      &&(node.operator===ts.SyntaxKind.PlusPlusToken||node.operator===ts.SyntaxKind.MinusMinusToken))markTarget(node.operand);
+    if(ts.isForOfStatement(node)||ts.isForInStatement(node))markTarget(node.initializer);
+    if(ts.isIdentifier(node)){
+      const symbol=symbolAt(node);
+      const binding=symbol?.valueDeclaration;
+      const decl=binding&&ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
+        ?binding.parent.parent:binding;
+      if(symbol&&binding&&decl&&ts.isVariableDeclaration(decl)
+        &&(ts.isBindingElement(binding)?binding.name:decl.name)!==node){
+        if(node.pos<decl.end)checked.add(symbol);
+        // Function declarations can run before their textual position.
+        for(let parent=node.parent;parent&&parent!==decl.parent.parent.parent;parent=parent.parent){
+          if(ts.isFunctionDeclaration(parent)){checked.add(symbol);break;}
+        }
+      }
+    }
+    ts.forEachChild(node,inspect);
+  };
+  inspect(source);
+  function directLocal(name:ts.Identifier,symbol:ts.Symbol):boolean {
+    if(checked.has(symbol)||symbol.declarations?.length!==1)return false;
+    const binding=name.parent;
+    // An object pattern initializes in the surrounding block. Array patterns
+    // use a protected iterator scope, so their cells must outlive that scope.
+    const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
+      ?binding.parent.parent:binding;
+    if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer);
+    if(!ts.isVariableDeclaration(decl)||!ts.isVariableDeclarationList(decl.parent)
+      ||!ts.isVariableStatement(decl.parent.parent)||!ts.isBlock(decl.parent.parent.parent))return false;
+    return declarationKind(decl.parent)==='const'&&!!decl.initializer;
+  }
   const cellAt=(node:ts.Identifier)=>{
     const symbol=symbolAt(node);return symbol&&(cells.get(symbol)??symbol.declarations?.map(declaration=>declarations.get(declaration)).find(Boolean));
   };
@@ -104,13 +148,13 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(!ts.isIdentifier(name)){for(const item of name.elements)if(ts.isBindingElement(item))allocate(item.name,kind,output);return;}
     const symbol=checker.getSymbolAtLocation(name);if(!symbol){report(name,'A JavaScript binding has no lexical declaration owner.');return;}
     if(cells.has(symbol))return;
-    const cell:Cell={name:fresh('__js_'+name.text.replace(/[^A-Za-z0-9_]/g,'_')),kind};cells.set(symbol,cell);
+    const cell:Cell={name:fresh('__js_'+name.text.replace(/[^A-Za-z0-9_]/g,'_')),kind,direct:directLocal(name,symbol)};cells.set(symbol,cell);
     for(const declaration of symbol.declarations??[])declarations.set(declaration,cell);
-    output.push(`const ${cell.name} = ${op('binding',quote(kind),quote(name.text))};`);
+    if(!cell.direct)output.push(`const ${cell.name} = ${op('binding',quote(kind),quote(name.text))};`);
   }
   function id(node:ts.Identifier,context:FunctionContext):string {
     const symbol=symbolAt(node),imported=symbol&&imports.get(symbol);if(imported)return imported;
-    const cell=cellAt(node);if(cell)return op('read',cell.name);
+    const cell=cellAt(node);if(cell)return cell.direct?cell.name:op('read',cell.name);
     if(node.text==='undefined')return 'undefined';
     if(node.text==='arguments'&&context.argumentsValue)return context.argumentsValue;
     const global=globals.get(node.text);if(global)return dependency(global.name,global.valueType);
@@ -285,7 +329,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const parameterInit:string[]=[];
     node.parameters.forEach((parameter,index)=>{
       const value=parameter.dotDotDotToken
-        ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):op('get',args,String(index));
+        ?op('call',op('get',args,quote('slice')),args,op('array',`[${index}]`,'1')):`${args}[${index}]`;
       bind(parameter.name,value,parameterInit,context,true,parameter.initializer);
     });
     let body:string;
@@ -368,6 +412,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(defaultValue){const temp=fresh('__jsDefault');output.push(`const ${temp}: unknown = ${value};`);value=`${temp} === undefined ? ${expression(defaultValue,context)} : ${temp}`;}
     if(ts.isIdentifier(name)){
       const cell=cellAt(name);if(!cell){report(name,'A binding pattern has no lexical cell.');return;}
+      if(cell.direct){output.push(`const ${cell.name}: unknown = ${value};`);return;}
       output.push(`${op(initialize?'initialize':'write',cell.name,value)};`);return;
     }
     const capture=fresh('__jsDestructure');output.push(`const ${capture}: unknown = ${value};`);
