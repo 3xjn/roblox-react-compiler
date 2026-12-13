@@ -55,6 +55,16 @@ test('record builder iteration projects each value at its own iteration step', (
   }
 });
 
+test('only isolated fused entries can replay individual writes',()=>{
+  const build=body=>lower('function f(a,b){const out={};for(const k in a){const v=a[k];'+body+'}return out}');
+  const flag=/\.readEntries\([^)]*, undefined, true\)/;
+  assert.match(build('if(b[k]){out[k]=b[k](v);continue;}if(v)out[k]=v;'),flag);
+  for(const body of ['out[k]=a.x','if(v)break;','if(v)return out;','b=v;out[k]=b;',
+    'b++;out[k]=v;','out[k]+=v;','for(const j in b)out[j]=v;','const other=a;out[k]=other[k]']){
+    assert.doesNotMatch(build(body),flag,body);
+  }
+});
+
 test('fixed slots preserve argument observation and spread fallback', () => {
   const output=lower('function fixed(a,b){return b} function rest(...a){return a} function outer(){return ()=>arguments.length} fixed(1,undefined);fixed(...rest(1))');
   assert.match(output, /"fixed", 2, "ordinary"\)/);

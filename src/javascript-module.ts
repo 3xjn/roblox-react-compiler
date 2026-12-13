@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import {projection,recordProjection,nullReturn,mappingPlan} from './reactive-projection.ts';
+import {projection,recordProjection,independentEntries,nullReturn,mappingPlan} from './reactive-projection.ts';
 import {recordKernel} from './record-kernel.ts';
 import {forwarding,selectionUse} from './context-flow.ts';
 import {moduleBindingStability} from './module-stability.ts';
@@ -1155,6 +1155,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const locals:string[]=[];
     allocate(key,'const',locals);allocate(decl.name,'const',locals);
     const args=[expression(node.expression,context)];
+    if(provider!==operations&&independentEntries(node,checker))args.push('undefined','true');
     let statements=tail;
     const branch=tail[0];
     if(provider===operations&&tail.length===1&&branch&&ts.isIfStatement(branch)&&!branch.elseStatement&&ts.isCallExpression(branch.expression)){

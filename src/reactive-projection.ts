@@ -93,6 +93,35 @@ export function recordProjection(node:ts.FunctionDeclaration,checker:ts.TypeChec
   return valid;
 }
 
+// Called only for a traced builder with a fused first read (const v=a[k]).
+// Each remaining statement must depend only on this entry and the second
+// parameter. Runtime guards still verify reads, effects and output writes.
+export function independentEntries(loop:ts.ForInStatement,checker:ts.TypeChecker):boolean {
+  const body=loop.parent;
+  if(!ts.isBlock(body)||!ts.isFunctionDeclaration(body.parent)||body.statements.length!==3||
+    body.statements[1]!==loop||!ts.isBlock(loop.statement))return false;
+  const source=checker.getSymbolAtLocation(loop.expression);
+  if(!source||source!==checker.getSymbolAtLocation(body.parent.parameters[0]!.name))return false;
+  const first=body.statements[0]!;
+  if(!ts.isVariableStatement(first))return false;
+  const out=checker.getSymbolAtLocation(first.declarationList.declarations[0]!.name);
+  if(!out)return false;
+  function unsafe(n:ts.Node):boolean {
+    if(ts.isIdentifier(n)&&checker.getSymbolAtLocation(n)===source)return true;
+    if(ts.isStatement(n)&&!ts.isBlock(n)&&!ts.isVariableStatement(n)&&!ts.isExpressionStatement(n)&&
+      !ts.isIfStatement(n)&&!ts.isContinueStatement(n)&&!ts.isEmptyStatement(n))return true;
+    if(ts.isBinaryExpression(n)&&n.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&
+      n.operatorToken.kind<=ts.SyntaxKind.LastAssignment){
+      if(n.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isElementAccessExpression(n.left)||
+        !ts.isIdentifier(n.left.expression)||checker.getSymbolAtLocation(n.left.expression)!==out)return true;
+    }
+    if(ts.isDeleteExpression(n)||ts.isPostfixUnaryExpression(n)||ts.isPrefixUnaryExpression(n)&&
+      (n.operator===ts.SyntaxKind.PlusPlusToken||n.operator===ts.SyntaxKind.MinusMinusToken))return true;
+    return ts.forEachChild(n,unsafe)===true;
+  }
+  return !loop.statement.statements.slice(1).some(unsafe);
+}
+
 // A constant null return, or a leading null guard, can be certified without
 // trusting the remainder of a user-supplied callback.
 export function nullReturn(node:ts.SignatureDeclaration,checker:ts.TypeChecker):'always'|'null'|undefined {
