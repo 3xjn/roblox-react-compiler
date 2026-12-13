@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import {projection,recordProjection,nullReturn} from './reactive-projection.ts';
 import {recordKernel} from './record-kernel.ts';
+import {forwarding,selectionUse} from './context-flow.ts';
 import {moduleBindingStability} from './module-stability.ts';
 import type {Diagnostic,GlobalBinding,ValueTypeBinding} from './index.ts';
 import type {DataImportBinding} from './data-module.ts';
@@ -84,6 +85,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const computedShapes:number[]=[],computedTable=fresh('__computedShapes');
   const scalarFields=new Map<string,string>();
   const contextCalls=new Map<ts.CallExpression,string>(),contextLinks:string[]=[];
+  const flows=new Map<ts.CallExpression,string>();
+  const starts=new Map<ts.CallExpression,string[]>();
   const selections:string[]=[],selectionTable=fresh('__contextReads');
   const formatted=new Map<string,number>(),formatTable=fresh('__formats');
   const patterns=new Map<string,number>(),patternTable=fresh('__readPatterns');
@@ -528,6 +531,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const outerProvider=provider;
     const trace=slots&&ts.isFunctionDeclaration(node)&&recordProjection(node,checker)?fresh('__jsTrace'):undefined;
     if(slots&&!trace&&provider===operations&&ts.isFunctionDeclaration(node))contextReader(node,slots,outer);
+    const flow=slots&&!trace&&provider===operations&&ts.isFunctionDeclaration(node)?forwarding(node,checker):undefined;
+    if(flow)for(const call of flow.calls)flows.set(call,newTarget);
     if(trace)provider=trace;
     let body:string;
     if(ts.isBlock(node.body!)){
@@ -571,7 +576,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     const value=op(asynchronous?'asyncFunctionValue':slots?'functionSlots':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
     const guard=slots?nullReturn(node,checker):undefined;
-    const result=guard?op('nullReturn',value,quote(guard)):value;
+    const guarded=guard?op('nullReturn',value,quote(guard)):value;
+    const result=flow?op('forwarding',guarded,quote(flow.slots)):guarded;
     if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,result)};`],op('read',privateCell.name));
     return result;
   }
@@ -814,6 +820,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     return `${formatTable}[${index}][${bits.join(' + ')}]`;
   }
   function expression(node:ts.Expression,context:FunctionContext):string {
+    if(ts.isCallExpression(node)&&(starts.has(node)||flows.has(node))){
+      const start=starts.get(node);
+      const args=[expression(node.expression,context),String(node.arguments.length),...node.arguments.map(item=>expression(item,context))];
+      return start?op('flowStart',...start,...args):op('flowCall',flows.get(node)!,...args);
+    }
     if(ts.isCallExpression(node)&&contextCalls.has(node)){
       const target=node.expression as ts.PropertyAccessExpression,owner=fresh('__contextOwner');
       return iife([`const ${owner}: unknown = ${expression(target.expression,context)};`],
@@ -1043,7 +1054,15 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         const fields=item.name.elements.map(e=>((e.propertyName??e.name) as ts.Identifier|ts.StringLiteral).text);
         const fn=expression(init.expression,context);
         const index=selections.push(op('contextSelection',fn,quote([...new Set(fields)].sort())))-1;
-        bind(item.name,`${selectionTable}[${index}](${fn})`,output,context,kind!=='var');
+        const use=selectionUse(item,checker);
+        let extra='';
+        if(use&&!flows.has(use.call)&&!starts.has(use.call)){
+          const ticket=fresh('__ticket');
+          output.push(`const ${ticket} = {};`);
+          starts.set(use.call,[ticket,quote(use.key),String(use.index)]);
+          extra=', '+ticket;
+        }
+        bind(item.name,`${selectionTable}[${index}](${fn}${extra})`,output,context,kind!=='var');
         continue;
       }
       if(ts.isArrayBindingPattern(item.name)&&item.name.elements.length===2&&fixedPattern(item.name)

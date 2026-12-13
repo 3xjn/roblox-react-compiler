@@ -31,6 +31,29 @@ test('only transparent context readers and bounded destructures get subscription
   assert.doesNotMatch(consume('{a}','read(1)'),/contextSelection/);
 });
 
+test('context records flow only through fixed free call arguments without escaping',()=>{
+  const bindings=[{module:'dep',name:'read',valueType:{module:'runtime',name:'Reader'}}];
+  const consumer=body=>lower('import {read} from "dep"; export function f(send){const {data}=read();'+body+'}',bindings);
+  assert.match(consumer('return send(1,{data})'),/\.flowStart\(\w+, "data", 2,/);
+  for(const source of ['return data','return send({...data})','return send({data,...{}})',
+    'return send({data,data:0})','return ()=>send({data})','return send({data},data)',
+    'return send({data,cb:()=>data})','return send.fn({data})']){
+    assert.doesNotMatch(consumer(source),/\.flowStart\(/);
+  }
+  const wrapper=body=>lower('function helper(send,p){'+body+'}');
+  for(const source of ['const {data}=p;return send(data)','const x=p.data??0;return send(x)',
+    'const {data:d=1}=p;return send(d)']){
+    assert.match(wrapper(source),/\.forwarding\(/);
+    assert.match(wrapper(source),/\.flowCall\(/);
+  }
+  for(const source of ['const {data}=p;return send(data.x)','const {data}=p;return ()=>send(data)',
+    'const {data,...rest}=p;return send(data)','const {data}=p;return send(...data)',
+    'const {data}=p;return send(data,p.data)','return send(p,new.target)',
+    'const {data}=p;return send(data,arguments)','const {data}=p;return send({data})']){
+    assert.doesNotMatch(wrapper(source),/\.forwarding\(/);
+  }
+});
+
 test('template substitutions use ordered string conversion including traced keys', () => {
   const code=lower('function f(x,y){return `(${x})${y()}%`}');
   assert.match(code,/"\(" \+ \w+\.string\(__t\w+\) \+ "\)" \+ \w+\.string\(\w+\.callSlots\(.*\)\) \+ "%"/);
