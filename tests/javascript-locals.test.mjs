@@ -135,6 +135,24 @@ test('static object literals share key metadata and keep evaluated values separa
   }
 });
 
+test('method-bearing records reuse only the key order, including before spreads', () => {
+  const staticKeys=lower('function f(x){return {a:x(),read(v){return this.a+v+x()}, "go-now"(){return x}}}');
+  assert.match(staticKeys,/\.literalShape\(\["a","read","go-now"\]\)/);
+  assert.match(staticKeys,/"read", 1, "method"/);
+  assert.match(staticKeys,/"go-now", 0, "method"/);
+  assert.doesNotMatch(staticKeys,/\.namedValue\(|\.define\(/);
+  const mixed=lower('function f(key,x){return {[key()]:x(),read(){return this},...x}}');
+  assert.match(mixed,/\.computedShape\(2\)/);
+  assert.match(mixed,/"read", 0, "method"/);
+  assert.match(mixed,/\.spreadObject\(/);
+  const prefix=lower('function f(x){return {a:x,m(){return this.a},...x,b:2}}');
+  assert.match(prefix,/\.literalShape\(\["a","m"\]\)/);
+  assert.ok(prefix.indexOf('.spreadObject(')<prefix.indexOf('.define('));
+  for(const literal of ['{[x()](){return 1}}','{get x(){return 1}}','{a:1,a(){}}','{__proto__:x,m(){}}']){
+    assert.doesNotMatch(lower('function f(x){return '+literal+'}'),/\.(computedShape|literalShape)\(/);
+  }
+});
+
 test('branch lowering preserves short-circuiting and operand values', () => {
   const code=lower('function f(a,b){if(a.x===b && !a.y)return a||b;return b(a).x}');
   assert.match(code,/if \(\(.*\.strictEqual\(.*\.get\(.*"x"\).* && \(!.*\.truthy\(/);

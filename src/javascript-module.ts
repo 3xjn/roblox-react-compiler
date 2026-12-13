@@ -753,27 +753,13 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       // Hoist only the insertion order. Each evaluation still allocates a
       // distinct native table and evaluates every initializer in source order.
       const entries:readonly ts.ObjectLiteralElementLike[]=node.properties;
-      if(entries.length>0&&entries.every((item):item is ts.PropertyAssignment|ts.ShorthandPropertyAssignment=>
-        (ts.isPropertyAssignment(item)||ts.isShorthandPropertyAssignment(item))
-        &&(ts.isIdentifier(item.name)||ts.isStringLiteral(item.name))&&item.name.text!=='__proto__')){
-        const keys=entries.map(item=>(item.name as ts.Identifier|ts.StringLiteral).text);
-        if(new Set(keys).size===keys.length){
-          const signature=quote(keys),index=shapes.get(signature)??shapes.size;
-          shapes.set(signature,index);
-          const fields=entries.map((item,i)=>{
-            const key=quote(keys[i]);
-            const value=ts.isShorthandPropertyAssignment(item)?id(item.name,context):namedExpression(item.initializer,context,key);
-            return `[${key}]: ${value}`;
-          });
-          return `${shapeTable}[${index}]({${fields.join(', ')}})`;
-        }
-      }
       // A contiguous data prefix can share its insertion order while the
       // evaluated keys agree. Keep coercion interleaved with initializers.
       // Computed anonymous definitions need their already captured name.
-      const prefix: (ts.PropertyAssignment|ts.ShorthandPropertyAssignment)[]=[];
+      type DataField=ts.PropertyAssignment|ts.ShorthandPropertyAssignment|ts.MethodDeclaration;
+      const prefix:DataField[]=[];
       for(const item of entries){
-        if(!ts.isPropertyAssignment(item)&&!ts.isShorthandPropertyAssignment(item))break;
+        if(!ts.isPropertyAssignment(item)&&!ts.isShorthandPropertyAssignment(item)&&!ts.isMethodDeclaration(item))break;
         if(ts.isComputedPropertyName(item.name)){
           if(!ts.isPropertyAssignment(item))break;
           let value=item.initializer;
@@ -782,13 +768,34 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         }else if(!(ts.isIdentifier(item.name)||ts.isStringLiteral(item.name))||item.name.text==='__proto__')break;
         prefix.push(item);
       }
+      // Methods are own data properties. Their key is static here, so name
+      // the fresh callable at construction. A computed method or accessor
+      // still needs the checked sequence below.
+      const fieldValue=(item:DataField,key:string):string=>{
+        if(ts.isShorthandPropertyAssignment(item))return id(item.name,context);
+        if(ts.isMethodDeclaration(item))return functionValue(item,context,(item.name as ts.Identifier|ts.StringLiteral).text);
+        return namedExpression(item.initializer,context,ts.isComputedPropertyName(item.name)?undefined:key);
+      };
       let start=0,initial=op('object');
-      if(provider===operations&&prefix.length>=2&&prefix.length<=32&&prefix.some(item=>ts.isComputedPropertyName(item.name))){
+      const computed=prefix.some(item=>ts.isComputedPropertyName(item.name));
+      if(!computed&&prefix.length>0&&(prefix.length===entries.length||prefix.length>=2&&provider===operations)){
+        const keys=prefix.map(item=>(item.name as ts.Identifier|ts.StringLiteral).text);
+        if(new Set(keys).size===keys.length){
+          const signature=quote(keys),index=shapes.get(signature)??shapes.size;
+          shapes.set(signature,index);
+          const fields=prefix.map((item,i)=>{
+            const key=quote(keys[i]);
+            return `[${key}]: ${fieldValue(item,key)}`;
+          });
+          initial=`${shapeTable}[${index}]({${fields.join(', ')}})`;
+          start=prefix.length;
+          if(start===entries.length)return initial;
+        }
+      }else if(provider===operations&&prefix.length>=2&&prefix.length<=32&&computed){
         const index=computedShapes.push(prefix.length)-1;
         const slots=prefix.flatMap(item=>{
           const key=propertyKey(item.name,context);
-          return [key,ts.isShorthandPropertyAssignment(item)?id(item.name,context):
-            namedExpression(item.initializer,context,ts.isComputedPropertyName(item.name)?undefined:key)];
+          return [key,fieldValue(item,key)];
         });
         initial=`${computedTable}[${index}]([${slots.join(', ')}])`;
         start=prefix.length;
