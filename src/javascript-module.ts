@@ -110,15 +110,25 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   const op=(name:string,...args:string[])=>`${provider}.${name}(${args.join(', ')})`;
   const symbolAt=(node:ts.Identifier)=>ts.isShorthandPropertyAssignment(node.parent)?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node);
   // Local values need no runtime binding when every read is dominated by
-  // initialization. Keep checked cells for mutation, TDZ and hoisted reads.
+  // initialization. Standalone replacements of a block-local let cannot
+  // interleave with another expression unless a closure can reach the slot.
   const checked = new Set<ts.Symbol>();
+  const replacements = new Set<ts.Symbol>();
+  const captured = new Set<ts.Symbol>();
   const markTarget=(node:ts.Node):void=>{
     // A property assignment reads the base and key, it does not rebind them.
     // The normal walk still sees assignments nested in either expression.
     if(ts.isPropertyAccessExpression(node)||ts.isElementAccessExpression(node))return;
     if(ts.isIdentifier(node)){
       const symbol=symbolAt(node);
-      if(symbol)checked.add(symbol);
+      if(!symbol)return;
+      const decl=symbol.valueDeclaration, write=node.parent;
+      if(decl&&ts.isVariableDeclaration(decl)&&ts.isIdentifier(decl.name)
+        &&decl.initializer&&ts.isVariableDeclarationList(decl.parent)&&declarationKind(decl.parent)==='let'
+        &&ts.isVariableStatement(decl.parent.parent)&&ts.isBlock(decl.parent.parent.parent)
+        &&ts.isBinaryExpression(write)&&write.left===node&&write.operatorToken.kind===ts.SyntaxKind.EqualsToken
+        &&ts.isExpressionStatement(write.parent))replacements.add(symbol);
+      else checked.add(symbol);
     }else ts.forEachChild(node,markTarget);
   };
   const inspect=(node:ts.Node):void=>{
@@ -142,6 +152,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         if((ts.isForInStatement(loop)||ts.isForOfStatement(loop))&&node.pos<loop.expression.end)checked.add(symbol);
         // Function declarations can run before their textual position.
         for(let parent=node.parent;parent&&parent!==decl.parent.parent.parent;parent=parent.parent){
+          if(ts.isFunctionLike(parent))captured.add(symbol);
           if(ts.isFunctionDeclaration(parent)){checked.add(symbol);break;}
         }
       }
@@ -149,6 +160,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     ts.forEachChild(node,inspect);
   };
   inspect(source);
+  for(const symbol of replacements)if(captured.has(symbol))checked.add(symbol);
   // A fixed pattern can receive native multiple results only when no
   // iterator callback can observe a partially initialized declaration.
   // One escaping/assigned binding keeps the whole iterator scope intact.
@@ -246,6 +258,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(ts.isIdentifier(node)){
       const cell=cellAt(node);
       if(!cell){report(node,'Assignment requires a source-owned mutable binding.');return 'undefined';}
+      if(cell.direct)return body(cell.name,value=>`(${cell.name} = ${value})`);
       return body(op('read',cell.name),value=>op('write',cell.name,value));
     }
     if(ts.isPropertyAccessExpression(node)||ts.isElementAccessExpression(node)){
@@ -524,7 +537,10 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(defaultValue){const temp=fresh('__jsDefault');output.push(`const ${temp}: unknown = ${value};`);value=`${temp} === undefined ? ${expression(defaultValue,context)} : ${temp}`;}
     if(ts.isIdentifier(name)){
       const cell=cellAt(name);if(!cell){report(name,'A binding pattern has no lexical cell.');return;}
-      if(cell.direct){output.push(`const ${cell.name}: unknown = ${value};`);return;}
+      if(cell.direct){
+        const keyword=replacements.has(symbolAt(name)!)?'let':'const';
+        output.push(`${keyword} ${cell.name}: unknown = ${value};`);return;
+      }
       if(cell.moduleLocal){output.push(`${cell.name} = ${value};`);return;}
       output.push(`${op(initialize?'initialize':'write',cell.name,value)};`);return;
     }
@@ -867,6 +883,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
   // Keep tracing providers on the explicit operations they observe.
   function entryLoop(node:ts.ForInStatement,context:FunctionContext):string|undefined {
     if(provider!==operations || !ts.isIdentifier(node.expression) || !cellAt(node.expression)?.direct ||
+      replacements.has(symbolAt(node.expression)!) ||
       !ts.isVariableDeclarationList(node.initializer) || declarationKind(node.initializer)!=='const' ||
       !ts.isBlock(node.statement))return;
     const key=node.initializer.declarations[0]?.name;

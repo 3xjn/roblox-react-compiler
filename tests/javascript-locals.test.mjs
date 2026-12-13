@@ -155,6 +155,25 @@ test('defaults keep only unsafe parameters checked', () => {
   }
 });
 
+test('standalone let replacements stay native only within a dominated local scope', () => {
+  const code=lower('function f(a,b){let x=a; if(b){x=b;} x=x+1; return x}');
+  assert.doesNotMatch(code,/\.(binding|write|initialize)\(/);
+  assert.match(code,/let (__t\w+): unknown = [^;]+;[\s\S]*\1 = [^;]+;[\s\S]*return \1;/);
+  for(const body of [
+    'x=1; let x=0;',
+    'let x=0; const read=()=>x; x=1; return read();',
+    'let x=0; return ()=>{x=1;};',
+    'let x=0; x=1; x++;',
+    'let x=0; return x=1;',
+    'let x=0; x=1; ({x}=a);',
+    'let x=0; x=a; for(const k in x){const v=x[k]; x=v;}',
+  ]){
+    const result=lower('function f(a){'+body+'}');
+    if(body.includes('for('))assert.doesNotMatch(result,/\.readEntries\(/);
+    else assert.match(result,/\.binding\("let", "x"\)/,body);
+  }
+});
+
 test('temporal dead zones, mutations and hoisted reads retain checked storage', () => {
   for (const [body, name] of [
     ['function f(){ let x=1; x++; return x }','x'],
