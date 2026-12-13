@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compileJavaScriptModule } from '../dist/javascript-module.js';
+
+function lower(source) {
+  const result = compileJavaScriptModule(source, {
+    filename: 'projection.js', strict: true, globals: [], bindings: [],
+    operations: {name:'ops', valueType:{module:'runtime', name:'Operations'}},
+    nulls: {name:'nulls', valueType:{module:'runtime', name:'Nulls'}},
+  });
+  assert.deepEqual(result.diagnostics, []);
+  return result.source;
+}
+
+test('closed numeric projections keep coercion fallback and compile a positional kernel', () => {
+  const output = lower('export function ratio(x,lo,hi) {return (x-lo)*100/(hi-lo)}');
+  assert.match(output, /"ordinary", "nnn", \(values: readonly unknown\[\]\): number =>/);
+  assert.match(output, /values\[2\] as number/);
+  assert.match(output, /\.binary\("\/"/);
+});
+
+test('a predicate may depend on the type but not identity of a second input', () => {
+  const output = lower('function predicate(k,v) {const a=k.charCodeAt(0);return a===65 && typeof v==="function"}');
+  assert.match(output, /"ordinary", "st", undefined/);
+});
+
+test('mutable and unsupported reads cannot become projections', () => {
+  for (const body of [
+    'let n=1;function f(x){return x*n+1}',
+    'function f(x){return x.value*2+1}',
+    'function f(x){return x()*2+1}',
+    'function f(x=1){return x*2+1}',
+    'function f(x){x++;return x*2+1}',
+    'function f(k,v){const x=k.charCodeAt(0);return x && v}',
+    'function f(k,v){const x=k.charCodeAt(0);return x && typeof v && v}',
+    'function f(k){return k.other(0)}',
+    'function f(x){return x + "2" + 1}',
+  ]) assert.doesNotMatch(lower(body), /"ordinary", "[nst]+"/, body);
+});

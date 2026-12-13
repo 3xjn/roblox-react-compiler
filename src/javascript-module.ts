@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import {projection} from './reactive-projection.ts';
 import {moduleBindingStability} from './module-stability.ts';
 import type {Diagnostic,GlobalBinding,ValueTypeBinding} from './index.ts';
 import type {DataImportBinding} from './data-module.ts';
@@ -346,7 +347,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const name=ts.isFunctionExpression(node)&&node.name?node.name.text:ts.isFunctionDeclaration(node)&&node.name?node.name.text:inferredName;
     const callback=`(${receiver}: unknown, ${args}: readonly unknown[]${constructor?'':`, ${newTarget}: unknown`}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
-    const value=op(asynchronous?'asyncFunctionValue':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'));
+    const plan=!asynchronous&&ts.isFunctionDeclaration(node)?projection(node,checker):undefined;
+    const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
+    const value=op(asynchronous?'asyncFunctionValue':'functionValue',callback,quote(name),String(length),quote(arrow?'arrow':ts.isMethodDeclaration(node)||ts.isGetAccessor(node)||ts.isSetAccessor(node)?'method':'ordinary'),...extra);
     if(privateCell)return iife([...prologue,`${op('initialize',privateCell.name,value)};`],op('read',privateCell.name));
     return value;
   }
