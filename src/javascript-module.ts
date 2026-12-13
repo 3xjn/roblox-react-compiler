@@ -31,7 +31,13 @@ export interface JavaScriptModuleResult {
   readonly sourceValueContext:{readonly name:string;readonly bindings:readonly Pick<GlobalBinding,'name'|'valueType'>[]};
 }
 interface FunctionContext {readonly receiver:string;readonly args?:string|undefined;readonly argumentsValue?:string|undefined;readonly constructorFrame?:string|undefined;readonly newTarget?:string|undefined;readonly strict:boolean;readonly asynchronous?:boolean;readonly switchBreak?:string|undefined;readonly switchCompletions?:readonly string[]}
-interface Cell {readonly name:string;readonly kind:'var'|'let'|'const';readonly direct?:boolean}
+interface Cell {
+  readonly name:string;
+  readonly kind:'var'|'let'|'const';
+  readonly direct?:boolean;
+  readonly moduleLocal?:'hoisted'|'lexical'|undefined;
+  readonly sourceName:string;
+}
 const quote=JSON.stringify;
 
 /** JavaScript has no authored TypeScript implementation signature. Lower its
@@ -125,6 +131,9 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       const binding=symbol?.valueDeclaration;
       const decl=binding&&ts.isBindingElement(binding)
         ?binding.parent.parent:binding;
+      // Defaults run left-to-right, including any callbacks they invoke.
+      // Reads from earlier parameters are safe, forward or self reads are not.
+      if(symbol&&decl&&ts.isParameter(decl)&&decl.name!==node&&node.pos<decl.end)checked.add(symbol);
       if(symbol&&binding&&decl&&ts.isVariableDeclaration(decl)
         &&(ts.isBindingElement(binding)?binding.name:decl.name)!==node){
         if(node.pos<decl.end)checked.add(symbol);
@@ -160,29 +169,50 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     // Object patterns initialize in the surrounding block.
     const decl=ts.isBindingElement(binding)&&ts.isObjectBindingPattern(binding.parent)
       ?binding.parent.parent:binding;
-    if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name)&&!p.initializer);
+    if(ts.isParameter(decl))return decl.parent.parameters.every(p=>ts.isIdentifier(p.name));
     if(ts.isVariableDeclaration(decl)&&decl.name===name&&ts.isVariableDeclarationList(decl.parent)
       &&(ts.isForInStatement(decl.parent.parent)||ts.isForOfStatement(decl.parent.parent))){
       return declarationKind(decl.parent)!=='var'&&!decl.initializer;
     }
     if(!ts.isVariableDeclaration(decl)||!ts.isVariableDeclarationList(decl.parent)
       ||!ts.isVariableStatement(decl.parent.parent)||!ts.isBlock(decl.parent.parent.parent))return false;
-    return declarationKind(decl.parent)==='const'&&!!decl.initializer;
+    return declarationKind(decl.parent)!=='var'&&!!decl.initializer;
   }
   const cellAt=(node:ts.Identifier)=>{
     const symbol=symbolAt(node);return symbol&&(cells.get(symbol)??symbol.declarations?.map(declaration=>declarations.get(declaration)).find(Boolean));
   };
+  let uninitialized:string|undefined;
+  function moduleStorage(name:ts.Identifier,symbol:ts.Symbol):Cell['moduleLocal'] {
+    const decl=name.parent;
+    if(!ts.isFunctionDeclaration(decl)&&!ts.isVariableDeclaration(decl))return;
+    if(symbol.declarations?.length!==1||writes.some(w=>w.symbol===symbol||w.symbol.declarations?.includes(decl)))return;
+    if(ts.isFunctionDeclaration(decl)&&ts.isSourceFile(decl.parent)&&decl.body)return 'hoisted';
+    if(ts.isVariableDeclaration(decl)&&ts.isVariableDeclarationList(decl.parent)
+      &&declarationKind(decl.parent)==='const'&&decl.initializer&&ts.isVariableStatement(decl.parent.parent)
+      &&ts.isSourceFile(decl.parent.parent.parent))return 'lexical';
+  }
+  function readCell(cell:Cell):string {
+    if(cell.direct||cell.moduleLocal==='hoisted')return cell.name;
+    // A reentrant call during module evaluation can observe the TDZ. Route
+    // that case through the provider for the realm's original ReferenceError.
+    if(cell.moduleLocal==='lexical')return `(${cell.name} === ${uninitialized} ? ${op('read',op('binding',quote('const'),quote(cell.sourceName)))} : ${cell.name})`;
+    return op('read',cell.name);
+  }
   function allocate(name:ts.BindingName,kind:Cell['kind'],output:string[]):void {
     if(!ts.isIdentifier(name)){for(const item of name.elements)if(ts.isBindingElement(item))allocate(item.name,kind,output);return;}
     const symbol=checker.getSymbolAtLocation(name);if(!symbol){report(name,'A JavaScript binding has no lexical declaration owner.');return;}
     if(cells.has(symbol))return;
-    const cell:Cell={name:fresh('__js_'+name.text.replace(/[^A-Za-z0-9_]/g,'_')),kind,direct:directLocal(name,symbol)};cells.set(symbol,cell);
+    const cell:Cell={name:fresh('__js_'+name.text.replace(/[^A-Za-z0-9_]/g,'_')),kind,sourceName:name.text,
+      direct:directLocal(name,symbol),moduleLocal:moduleStorage(name,symbol)};cells.set(symbol,cell);
     for(const declaration of symbol.declarations??[])declarations.set(declaration,cell);
-    if(!cell.direct)output.push(`const ${cell.name} = ${op('binding',quote(kind),quote(name.text))};`);
+    if(cell.moduleLocal){
+      if(cell.moduleLocal==='lexical')uninitialized??=fresh('__jsUninitialized');
+      output.push(`let ${cell.name}: unknown = ${cell.moduleLocal==='lexical'?uninitialized:'undefined'};`);
+    }else if(!cell.direct)output.push(`const ${cell.name} = ${op('binding',quote(kind),quote(name.text))};`);
   }
   function id(node:ts.Identifier,context:FunctionContext):string {
     const symbol=symbolAt(node),imported=symbol&&imports.get(symbol);if(imported)return imported;
-    const cell=cellAt(node);if(cell)return cell.direct?cell.name:op('read',cell.name);
+    const cell=cellAt(node);if(cell)return readCell(cell);
     if(node.text==='undefined')return 'undefined';
     if(node.text==='arguments'&&context.argumentsValue)return context.argumentsValue;
     const global=globals.get(node.text);
@@ -446,7 +476,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     const previousDeclarations=new Map<ts.Declaration,Cell|undefined>();
     let inner:Cell|undefined;
     if(symbol){
-      inner={name:fresh('__jsClassName'),kind:'const'};cells.set(symbol,inner);
+      inner={name:fresh('__jsClassName'),kind:'const',sourceName:name};cells.set(symbol,inner);
       for(const declaration of symbol.declarations??[]){previousDeclarations.set(declaration,declarations.get(declaration));declarations.set(declaration,inner);}
       lines.push(`const ${inner.name} = ${op('binding',quote('const'),quote(name))};`);
     }
@@ -494,6 +524,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     if(ts.isIdentifier(name)){
       const cell=cellAt(name);if(!cell){report(name,'A binding pattern has no lexical cell.');return;}
       if(cell.direct){output.push(`const ${cell.name}: unknown = ${value};`);return;}
+      if(cell.moduleLocal){output.push(`${cell.name} = ${value};`);return;}
       output.push(`${op(initialize?'initialize':'write',cell.name,value)};`);return;
     }
     const capture=fresh('__jsDestructure');output.push(`const ${capture}: unknown = ${value};`);
@@ -877,7 +908,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         for(const name of bound){
           const previous=cellAt(name)!;const state=fresh('__jsIterationState');
           prologue.push(`let ${state}: unknown = ${op('read',previous.name)};`);
-          const cell:Cell={name:fresh('__js_'+name.text),kind:'let'},symbol=checker.getSymbolAtLocation(name)!;
+          const cell:Cell={name:fresh('__js_'+name.text),kind:'let',sourceName:name.text},symbol=checker.getSymbolAtLocation(name)!;
           cells.set(symbol,cell);for(const declaration of symbol.declarations??[])declarations.set(declaration,cell);
           iteration.push(`const ${cell.name} = ${op('binding',quote('let'),quote(name.text))};`,`${op('initialize',cell.name,state)};`);
           save.push(`${state} = ${op('read',cell.name)};`);
@@ -968,7 +999,11 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       if(ts.isClassDeclaration(item)&&item.name)allocate(item.name,'let',prologue);
     }
     for(const item of statements)if(ts.isFunctionDeclaration(item)&&item.name&&item.body){
-      const cell=cellAt(item.name);if(cell)prologue.push(`${op('initialize',cell.name,functionValue(item,context))};`);
+      const cell=cellAt(item.name);
+      if(cell){
+        const value=functionValue(item,context);
+        prologue.push(cell.moduleLocal?`${cell.name} = ${value};`:`${op('initialize',cell.name,value)};`);
+      }
     }
     return prologue;
   }
@@ -1014,7 +1049,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
         bindingFields.push(`${quote(item.name)}: (input: import("@rbxts/react").Binding<readonly [${tuple}]>) => input.map(${kernel.name})`);
       }
     }
-    if(cell)exported.set(item.name,op('read',cell.name));else if(imported)exported.set(item.name,imported);
+    if(cell)exported.set(item.name,readCell(cell));else if(imported)exported.set(item.name,imported);
     else report(item.declarations?.[0]??source,`No executable value for JavaScript export ${item.name}.`,'javascript-export');
   }
   const exportsValue=fresh('__jsExports'),footer=[`const ${exportsValue}: unknown = ${op('object')};`,
@@ -1041,6 +1076,7 @@ ${runtimeShape}export function ${factory}(${dependencies}: Dependencies): ${runt
 export function ${factory}(${dependencies}: Dependencies): unknown {
 const ${operations} = ${dependencies}[${quote(contextName)}][${quote(options.operations.name)}];
 const ${nulls} = ${dependencies}[${quote(contextName)}][${quote(options.nulls.name)}];
+${uninitialized?`const ${uninitialized} = {};`:''}
 ${shapes.size?`const ${shapeTable} = [${[...shapes.keys()].map(keys=>op('literalShape',keys)).join(', ')}];`:''}
 ${patterns.size?`const ${patternTable} = [${[...patterns.keys()].map(args=>op('readPattern',args)).join(', ')}];`:''}
 ${bodyText}\n${footer}\n}${publicFactory}

@@ -16,7 +16,7 @@ test('entry loops read values lazily and only hoist stable projected guards', ()
   const filter='function choose(k,v){return k.charCodeAt(0)===97 && typeof v==="number"}';
   const body='function f(x,emit){for(const k in x){const v=x[k];if(choose(k,v)){emit(()=>[k,v])}}}';
   const fast=lower(filter+body);
-  assert.match(fast,/\.readEntries\(__t\w+, .*\.read\(/);
+  assert.match(fast,/\.readEntries\(__t\w+, __t\w+\)/);
   assert.doesNotMatch(fast,/\.callSlots\(.*\.read\(/);
   for(const code of [filter+';choose=()=>false;'+body,filter+body.replace('choose(k,v)','choose(v,k)'),
     filter+body.replace('if(choose(k,v))','if(choose(k,v)) return; else')]){
@@ -129,9 +129,25 @@ test('mutating a property preserves the fixed receiver and computed key bindings
   assert.match(lower('function f(i,a){a[i++]=42}'), /\.binding\("let", "i"\)/);
 });
 
-test('temporal dead zones, mutations, hoisted reads and module bindings retain checked storage', () => {
+test('stable module functions use native recursion and lexical reads guard early access', () => {
+  const code=lower('export function a(){return b()} function b(){return token} const token=a();');
+  assert.doesNotMatch(code,/\.binding\("let", "(a|b)"\)/);
+  assert.match(code,/=== __t\w+ \? \w+\.read\(\w+\.binding\("const", "token"\)\) : __t\w+/);
+  assert.match(lower('function f(){} function replace(x){f=x}'),/\.binding\("let", "f"\)/);
+  assert.match(lower('const x=1; function update(obj){({x}=obj)}'),/\.write\(/);
+});
+
+test('defaults keep only unsafe parameters checked', () => {
+  const code=lower('function render(element,props,options={},style=options.style){let label=props.name;return ()=>[element,options,style,label]}');
+  assert.doesNotMatch(code,/\.binding\(/);
+  for(const params of ['x=x','x=y,y=1','x=()=>y,y=1','x=(y=2),y=1']){
+    assert.match(lower('function f('+params+'){return x}'),/\.binding\("let", "[xy]"\)/);
+  }
+});
+
+test('temporal dead zones, mutations and hoisted reads retain checked storage', () => {
   for (const [body, name] of [
-    ['export const outer = 1;', 'outer'],
+    ['function f(){ let x=1; x++; return x }','x'],
     ['function f(x) { x++; return x; }', 'x'],
     ['function f() { const c = 1; c = 2; }', 'c'],
     ['function f(a=b, b=1) { return a; }', 'b'],
