@@ -352,8 +352,15 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
       // Runtime identity, never the spelling of the callee, selects the hook.
       if(args.length===2 && array && ts.isArrayLiteralExpression(array) &&
         array.elements.every(item=>!ts.isOmittedExpression(item)&&!ts.isSpreadElement(item))){
-        return op('callWithArray',fn,receiver,expression(args[0]!,context),
-          `[${array.elements.map(item=>expression(item,context)).join(', ')}]`,String(array.elements.length));
+        const first=args[0]!;
+        const vector=()=>`[${array.elements.map(item=>expression(item,context)).join(', ')}]`;
+        const count=String(array.elements.length);
+        if(provider===operations && ts.isArrowFunction(first) && first.parameters.length<=16 &&
+          !first.parameters.some(p=>p.dotDotDotToken) && !first.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword)){
+          return functionValue(first,context,'',false,(body,length,guard)=>
+            op('callWithClosure',fn,receiver,body,vector(),count,String(length),...(guard?[quote(guard)]:[])));
+        }
+        return op('callWithArray',fn,receiver,expression(first,context),vector(),count);
       }
       return op('callSlots',fn,receiver,String(args.length),...args.map(arg=>expression(arg,context)));
     };
@@ -382,7 +389,8 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     }
     return iife(lines,current);
   }
-  function functionValue(node:ts.FunctionDeclaration|ts.FunctionExpression|ts.ArrowFunction|ts.MethodDeclaration|ts.ConstructorDeclaration|ts.GetAccessorDeclaration|ts.SetAccessorDeclaration,outer:FunctionContext,inferredName='',constructor=false):string {
+  function functionValue(node:ts.FunctionDeclaration|ts.FunctionExpression|ts.ArrowFunction|ts.MethodDeclaration|ts.ConstructorDeclaration|ts.GetAccessorDeclaration|ts.SetAccessorDeclaration,outer:FunctionContext,inferredName='',constructor=false,
+    inlineArrow?:(body:string,length:number,guard:ReturnType<typeof nullReturn>)=>string):string {
     if('asteriskToken'in node&&node.asteriskToken){
       report(node,'Generator JavaScript functions need their own completion/iterator owner.');return 'undefined';
     }
@@ -457,6 +465,7 @@ export function compileJavaScriptModule(text:string,options:JavaScriptModuleOpti
     provider=outerProvider;
     const callback=trace?op('recordBuilder',provider,`(${trace}: typeof ${provider}, ${params}): unknown => {\n${body}\n}`):`(${params}): unknown => {\n${body}\n}`;
     if(constructor)return callback;
+    if(inlineArrow && slots && arrow)return inlineArrow(callback,length,nullReturn(node,checker));
     const extra=plan?[quote(plan.inputs),plan.kernel??'undefined']:[];
     if(plan?.kernel&&ts.isFunctionDeclaration(node)){
       const name=fresh('__jsNumeric');

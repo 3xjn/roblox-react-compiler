@@ -48,6 +48,17 @@ test('dense dependency vectors keep callee identity and sparse arrays stay obser
   }
 });
 
+test('inline arrows defer source identity until the hook target is known', () => {
+  const code=lower('function f(r,x){return r.other((v,w=1)=>x+v+w,[x,undefined])}');
+  assert.match(code,/\.callWithClosure\(/);
+  assert.match(code,/undefined\], 2, 1\)/);
+  assert.match(lower('function f(h){h(()=>null,[])}'),/\[\], 0, 0, "always"\)/);
+  assert.match(lower('function f(h){h(x=>{if(x===null)return null;return x},[1])}'),/\[1\], 1, 1, "null"\)/);
+  for(const args of ['function(){},[]','(...xs)=>xs,[]','()=>1,[,]','()=>1,[...x]','()=>1,x','()=>1,[],1']){
+    assert.doesNotMatch(lower('function f(h,x){h('+args+')}'),/\.callWithClosure\(/);
+  }
+});
+
 test('static record reads share plans without grouping observable initializers', () => {
   const code=lower('function f(x,y){const {a,b:c,...d}=x;const {a:e,b:g,...h}=y;return [a,c,d,e,g,h]}');
   assert.equal(code.match(/\.readPattern\(/g)?.length,1);
